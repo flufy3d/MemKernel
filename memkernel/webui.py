@@ -71,6 +71,8 @@ class WebUIApp:
         nomem_cfg = SessionConfig(
             arm="nomem",
             model=self.config.llm.model,
+            persona_prompt=scfg.persona_prompt,
+            persona_prompt_file=scfg.persona_prompt_file,
             caller_system=caller_sys,
             window_k=scfg.window_k,
             reply_max_tokens=scfg.reply_max_tokens,
@@ -87,6 +89,7 @@ class WebUIApp:
         *,
         model: Optional[str] = None,
         mode: Optional[str] = None,
+        persona_prompt: Optional[str] = None,
         capacity_kb: Optional[int] = None,
         window_k: Optional[int] = None,
         max_recalled_items: Optional[int] = None,
@@ -112,6 +115,14 @@ class WebUIApp:
                 cs = CODING_CALLER_SYS if mode == "coding" else ""
                 self.mk_sess.cfg.caller_system = cs
                 self.nomem_sess.cfg.caller_system = cs
+            if persona_prompt is not None and persona_prompt.strip():
+                pp = persona_prompt.strip()
+                self.config.session.persona_prompt = pp
+                self.config.session.persona_prompt_file = None
+                self.mk_sess.cfg.persona_prompt = pp
+                self.mk_sess.cfg.persona_prompt_file = None
+                self.nomem_sess.cfg.persona_prompt = pp
+                self.nomem_sess.cfg.persona_prompt_file = None
             if window_k is not None:
                 wk = max(0, min(32, int(window_k)))
                 self.config.session.window_k = wk
@@ -221,6 +232,7 @@ class WebUIApp:
                 "provider": self.config.llm.provider,
                 "model": self.config.llm.model,
                 "mode": self.mode,
+                "persona_prompt": self.mk_sess._resolve_persona_prompt(),
                 "capacity_kb": self.config.store.capacity_kb,
                 "window_k": self.mk_sess.cfg.window_k,
                 "max_recalled_items": self.mk_sess.cfg.max_recalled_items,
@@ -322,6 +334,7 @@ HTML_PAGE = r"""<!doctype html>
   </div>
 </div>
 <div class="right">
+  <div class="card"><h3>Initial Persona Prompt <button onclick="updateOpts()" style="font-size:11px;padding:2px 8px;">Apply</button></h3><textarea id="personaBox" rows="2" placeholder="Initial assistant persona prompt..."></textarea></div>
   <div class="card"><h3>Fixed-Byte 5-Zone Layout <span id="dayLbl">Day 1</span></h3><div id="byteBox"></div></div>
   <div class="card"><h3>3-Section &lt;profile&gt; (Pure CPU)</h3><div id="profBox"></div></div>
   <div class="card"><h3>0-Decode Reranker Gate Trace</h3><div id="traceBox"></div></div>
@@ -341,6 +354,7 @@ function renderState(st){
   $("modeSel").value = st.mode || "chat";
   $("winInp").value = st.window_k;
   $("recInp").value = st.max_recalled_items;
+  if (document.activeElement !== $("personaBox")) $("personaBox").value = st.persona_prompt || "";
   const el = st.elegance || {};
   $("eleganceBadge").textContent = `re.*=${el.re_calls}/${el.max_re_calls} · ${el.core_lines}L`;
   const s = st.session || {};
@@ -390,6 +404,7 @@ async function updateOpts(){
     capacity_kb: parseInt($("capSel").value, 10),
     model: $("modelInp").value,
     mode: $("modeSel").value,
+    persona_prompt: $("personaBox").value,
     window_k: parseInt($("winInp").value || "4", 10),
     max_recalled_items: parseInt($("recInp").value || "8", 10),
   }));
@@ -457,6 +472,7 @@ def make_handler(app: WebUIApp):
                     self._json(200, app.set_options(
                         model=body.get("model"),
                         mode=body.get("mode"),
+                        persona_prompt=body.get("persona_prompt"),
                         capacity_kb=body.get("capacity_kb"),
                         window_k=body.get("window_k"),
                         max_recalled_items=body.get("max_recalled_items"),

@@ -75,9 +75,10 @@ def evaluate_longmemeval_item(
         pairs = _session_pairs(s_msgs)
         for p_idx, (u, a) in enumerate(pairs):
             u_tagged = f"[{d_str}] {u}" if (p_idx == 0 and d_str and u) else u
-            sess.ingest_turn(u_tagged, assistant=a, day=day_idx)
+            sess.ingest_turn(u_tagged, assistant=a, day=day_idx, sleep_on_day_change=False)
         if day_idx < len(sessions):
-            sess.end_day(day_idx + 1)
+            # Defer LLM sleep consolidation to auto_sleep (high pressure) + single end_session() sweep
+            sess.advance_day(day_idx + 1, consolidate=False)
     sess.end_session()
 
     q_date = str(item.get("question_date") or "").strip()

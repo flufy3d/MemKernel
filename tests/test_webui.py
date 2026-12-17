@@ -25,15 +25,19 @@ def test_webui_endpoints_and_live_reconfig():
         st = json.loads(urllib.request.urlopen(f"{base}/api/state").read().decode("utf-8"))
         assert st["capacity_kb"] == 32 and st["elegance"]["ok"] is True
 
-        # Live resize capacity to 256 KB + change window_k & mode
+        # Live resize capacity to 256 KB + change window_k, mode & persona_prompt
         req = urllib.request.Request(
             f"{base}/api/options",
-            data=json.dumps({"capacity_kb": 256, "window_k": 6, "mode": "coding", "model": "deepseek-chat"}).encode("utf-8"),
+            data=json.dumps({
+                "capacity_kb": 256, "window_k": 6, "mode": "coding",
+                "model": "deepseek-chat", "persona_prompt": "You are Kestrel, a strict Rust engineer.",
+            }).encode("utf-8"),
             headers={"Content-Type": "application/json"},
             method="POST",
         )
         st2 = json.loads(urllib.request.urlopen(req).read().decode("utf-8"))
         assert st2["capacity_kb"] == 256 and st2["window_k"] == 6 and st2["mode"] == "coding"
+        assert "Kestrel" in st2["persona_prompt"]
 
         # Chat with side-by-side NoMem compare
         req_c = urllib.request.Request(

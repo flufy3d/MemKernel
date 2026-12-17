@@ -22,9 +22,12 @@ def recommended_k_cand(capacity_kb: int) -> int:
     """Recommended coarse candidate pool size before the 0-decode reranker gate."""
     if capacity_kb <= 48:
         return 16
-    if capacity_kb <= 256:
-        return 20
     return 24
+
+
+DEFAULT_PERSONA_PROMPT = (
+    "You are a helpful, direct, natural assistant for both everyday conversation and software engineering."
+)
 
 
 @dataclass
@@ -52,14 +55,14 @@ class StoreConfig:
     tool_max_chunks: int = 6
     style_max_tokens: int = 60
     # Retrieval & recognition gate knobs
-    m_dense: int = 20
-    k_cand: int = 20
-    k_one_hop_reserve: int = 4
+    m_dense: int = 24
+    k_cand: int = 24
+    k_one_hop_reserve: int = 6
     use_one_hop: bool = True
     use_reranker: bool = True
     use_tier_eviction: bool = True
     tau_rel: float = 0.05
-    read_token_budget: int = 320
+    read_token_budget: int = 512
     # Integrity verification
     verify_every_op: bool = True
 
@@ -129,8 +132,8 @@ class RetrievalConfig:
 class OpsConfig:
     """Memory extraction, isolated [T] tool ingestion, and sleep consolidation knobs."""
 
-    evict_chunk: int = 4
-    k_ctx: int = 24
+    evict_chunk: int = 6
+    k_ctx: int = 28
     include_core_in_ctx: bool = True
     extract_max_tokens: int = 1024
     tool_extract_enabled: bool = True
@@ -147,17 +150,19 @@ class OpsConfig:
 
 @dataclass
 class SessionConfig:
-    """Prompt budget, sliding window, auto-sleep, and multi-arm comparison knobs."""
+    """Persona, prompt budget, sliding window, auto-sleep, and multi-arm comparison knobs."""
 
     arm: str = "memkernel"  # memkernel | nomem | lru_rag | full_context
     model: Optional[str] = None
+    persona_prompt: str = DEFAULT_PERSONA_PROMPT
+    persona_prompt_file: Optional[str] = None
     caller_system: str = ""
     # Prompt-size controlling parameters
     window_k: int = 4
     profile_max_user: int = 12
     profile_max_ai: int = 6
-    max_recalled_items: int = 8
-    read_token_budget: Optional[int] = None
+    max_recalled_items: int = 12
+    read_token_budget: Optional[int] = 512
     reply_max_tokens: int = 512
     reply_temperature: float = 0.0
     full_context_max_tool_chars: int = 1800
@@ -168,8 +173,8 @@ class SessionConfig:
     auto_sleep_idle_seconds: float = 0.0
     auto_sleep_async: bool = False
     # Baseline arm parameters (for lru_rag comparison)
-    lru_top_k: int = 6
-    lru_token_budget: int = 320
+    lru_top_k: int = 8
+    lru_token_budget: int = 512
 
 
 @dataclass
@@ -234,8 +239,8 @@ class MemKernelConfig:
             capacity_kb=capacity_kb,
             m_dense=k_cand,
             k_cand=k_cand,
-            k_one_hop_reserve=4 if capacity_kb <= 128 else 6,
-            read_token_budget=320 if capacity_kb <= 128 else 420,
+            k_one_hop_reserve=4 if capacity_kb <= 48 else 6,
+            read_token_budget=320 if capacity_kb <= 48 else 512,
         )
         llm = LLMConfig(provider=provider)
         if provider == "opencode_go":
@@ -263,12 +268,15 @@ class MemKernelConfig:
             llm.model = "mock-llm"
 
         ops = OpsConfig(
-            k_ctx=24 if capacity_kb <= 256 else 32,
+            evict_chunk=4 if capacity_kb <= 48 else 6,
+            k_ctx=24 if capacity_kb <= 48 else (28 if capacity_kb <= 256 else 32),
             sleep_max_clusters=12 if capacity_kb <= 256 else 20,
         )
         session = SessionConfig(
             model=llm.model,
-            auto_sleep_min_turns=40 if capacity_kb >= 64 else 24,
+            max_recalled_items=8 if capacity_kb <= 48 else 12,
+            read_token_budget=320 if capacity_kb <= 48 else 512,
+            auto_sleep_min_turns=24 if capacity_kb <= 48 else 40,
             auto_sleep_pressure=0.85,
         )
         retrieval = RetrievalConfig(backend="cpu_hash" if provider == "mock" else "local_qwen")

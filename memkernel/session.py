@@ -21,14 +21,13 @@ import numpy as np
 from . import common as C
 from . import ops as O
 from . import store as S
-from .config import MemKernelConfig, OpsConfig, SessionConfig, StoreConfig
+from .config import DEFAULT_PERSONA_PROMPT, MemKernelConfig, OpsConfig, SessionConfig, StoreConfig
 from .embed import build_retrieval_stack, quantize_int8, unit_rows_int8
 from .llm import build_llm_client
 
 ARMS = ("memkernel", "nomem", "lru_rag", "full_context")
 
-REPLY_SYS = (
-    "You are a helpful, direct, natural assistant for both everyday conversation and software engineering.\n"
+KERNEL_PROTOCOL_SYS = (
     "Context layout:\n"
     "- `<profile>` holds stable user facts, assistant identity, and enduring focus.\n"
     "- `<recalled_memory>` holds relevant facts tagged with `[src=U|T|A, day=D]` (empty if nothing relevant was found).\n"
@@ -38,6 +37,7 @@ REPLY_SYS = (
     "2. Never fabricate personal details, preferences, files, configs, ports, or past events that are absent from `<profile>`, `<recalled_memory>`, and recent turns—if unknown, say so plainly and naturally.\n"
     "3. Reply naturally in the EXACT same language as the user's latest message (pure English with zero Chinese characters when the user writes in English; natural Chinese when the user writes in Chinese). Never mention memory tags, XML blocks, or internal storage mechanics."
 )
+REPLY_SYS = f"{DEFAULT_PERSONA_PROMPT}\n{KERNEL_PROTOCOL_SYS}"
 
 
 @dataclass
@@ -240,8 +240,18 @@ class MemKernelSession:
             parts.append("Style & Active Focus:\n- " + prof["style_focus"])
         return ("<profile>\n" + "\n\n".join(parts) + "\n</profile>") if parts else ""
 
+    def _resolve_persona_prompt(self) -> str:
+        if self.cfg.persona_prompt_file:
+            p = Path(self.cfg.persona_prompt_file)
+            if p.exists():
+                txt = p.read_text(encoding="utf-8").strip()
+                if txt:
+                    return txt
+        return (self.cfg.persona_prompt or DEFAULT_PERSONA_PROMPT).strip()
+
     def _build_system_prompt(self) -> str:
-        blocks = [REPLY_SYS]
+        persona = self._resolve_persona_prompt()
+        blocks = [f"{persona}\n{KERNEL_PROTOCOL_SYS}"]
         if self.cfg.caller_system.strip():
             blocks.append(self.cfg.caller_system.strip())
         prof = self._format_profile_block()
@@ -370,12 +380,36 @@ class MemKernelSession:
         self._last_activity_ts = time.monotonic()
         return rep
 
-    def ingest_turn(self, user: str, *, assistant: str = "", tool: str = "", day: Optional[int] = None) -> None:
+    def ingest_turn(
+        self,
+        user: str,
+        *,
+        assistant: str = "",
+        tool: str = "",
+        day: Optional[int] = None,
+        sleep_on_day_change: bool = True,
+    ) -> None:
         with self._lock:
             if day is not None and int(day) > self.cur_day:
-                self.end_day(int(day))
+                self.advance_day(int(day), consolidate=sleep_on_day_change)
             t = O.Turn(day=self.cur_day, user=user or "", assistant=assistant or "", tool=tool or "", ref=self.turn_counter)
             self._push_turn(t)
+
+    def advance_day(self, next_day: Optional[int] = None, *, consolidate: bool = False) -> Optional[dict[str, Any]]:
+        """Advance calendar day; optionally defer LLM sleep consolidation to auto-sleep or end_session."""
+        with self._lock:
+            rep = None
+            if consolidate:
+                rep = self.sleep_now(advance_day=False, flush_window=True)
+            else:
+                if self.recent_turns:
+                    self.pending_flush.extend(self.recent_turns)
+                    self.recent_turns.clear()
+                self._flush_pending(force=False)
+            self.cur_day = (self.cur_day + 1) if next_day is None else max(self.cur_day + 1, int(next_day))
+            if self.store is not None:
+                self.store.advance_day(self.cur_day)
+            return rep
 
     def sleep_now(self, *, advance_day: bool = True, flush_window: bool = False) -> dict[str, Any]:
         """Run transactional consolidation immediately without clearing recent_turns unless flush_window=True."""

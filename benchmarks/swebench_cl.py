@@ -67,7 +67,8 @@ def run_swebench_cl_stream(
     *,
     worker_fn: Optional[Callable[[dict[str, Any], SubagentBrief], WorkerOutcome]] = None,
     repo_rules: Optional[list[str]] = None,
-    sleep_every: int = 5,
+    sleep_every: int = 8,
+    brief_token_budget: int = 640,
     lazy_retrieval: bool = False,
 ) -> dict[str, Any]:
     """Run a chronologically ordered sequence of issues for a repository."""
@@ -95,7 +96,12 @@ def run_swebench_cl_stream(
         statement = str(issue.get("problem_statement") or "")
         task_desc = f"[{repo} / {iid}] {statement}"
 
-        brief = sess.build_subagent_brief(task_desc, include_profile=True, max_recalled=cfg.session.max_recalled_items)
+        brief = sess.build_subagent_brief(
+            task_desc,
+            include_profile=True,
+            max_recalled=cfg.session.max_recalled_items,
+            token_budget=brief_token_budget,
+        )
         outcome = worker(issue, brief)
 
         # Ingest worker findings strictly via isolated [T] channel (never overrides src=U repo rules)
@@ -142,7 +148,7 @@ def main() -> None:
     ap.add_argument("--data", required=True, help="Path to chronological SWE-Bench-CL JSONL stream")
     ap.add_argument("--config", default=None)
     ap.add_argument("--capacity-kb", type=int, default=128)
-    ap.add_argument("--sleep-every", type=int, default=5)
+    ap.add_argument("--sleep-every", type=int, default=8)
     ap.add_argument("--out", default="runs/swebench_cl.json")
     args = ap.parse_args()
 

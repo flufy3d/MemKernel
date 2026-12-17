@@ -1,11 +1,11 @@
 {
   "store": {
     "capacity_kb": 128,
-    "m_dense": 20,
-    "k_cand": 20,
-    "k_one_hop_reserve": 4,
+    "m_dense": 24,
+    "k_cand": 24,
+    "k_one_hop_reserve": 6,
     "tau_rel": 0.05,
-    "read_token_budget": 320,
+    "read_token_budget": 512,
     "low_water_online": 0.93,
     "low_water_sleep": 0.90
   },
@@ -24,18 +24,21 @@
     "rerank_mode": "graph"
   },
   "ops": {
-    "evict_chunk": 4,
-    "k_ctx": 24,
+    "evict_chunk": 6,
+    "k_ctx": 28,
     "sleep_max_clusters": 12,
     "update_style_focus": true,
     "provenance_check": true
   },
   "session": {
     "arm": "memkernel",
+    "persona_prompt": "You are a helpful, direct, natural assistant for both everyday conversation and software engineering.",
+    "persona_prompt_file": null,
     "window_k": 4,
     "profile_max_user": 12,
     "profile_max_ai": 6,
-    "max_recalled_items": 8,
+    "max_recalled_items": 12,
+    "read_token_budget": 512,
     "reply_max_tokens": 512,
     "reply_temperature": 0.0,
     "auto_sleep_enabled": true,

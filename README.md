@@ -94,6 +94,7 @@ pip install -e ".[local,dev]"
 
 Copy `.env.example` to `.env` (git-ignored) and pick any preset in [`configs/`](configs/):
 - `configs/default_128kb.json` — Recommended 128 KB with DeepSeek / OpenAI-compatible API
+- `configs/benchmark_opencode_go.json` — Cost-optimized 128 KB benchmark preset for OpenCode Go (`enforce_go_billing=true`, `use_cache=true`, `evict_chunk=6`)
 - `configs/strict_32kb.json` — Extreme 32 KB pressure preset (with optional OpenCode Go billing guard)
 - `configs/large_1024kb.json` — 1 MB high-capacity multi-project preset
 - `configs/local_ollama.json` — 100% local Ollama / vLLM / llama.cpp preset
@@ -153,7 +154,7 @@ pytest
 | **`llm`** | `provider`, `base_url`, `model`, `api_key_env`, `reasoning_effort`, `json_schema_mode` (`strict`/`json_object`/`prompt`), `use_cache` | Works with any cloud or local OpenAI-compatible server |
 | **`retrieval`** | `backend` (`local_qwen`/`openai_api`/`cpu_hash`), `embed_model`, `rerank_model`, `rerank_mode` (`graph`/`shared`/`full`) | Local 0.6B GPU gate, cloud embeddings API, or pure CPU |
 | **`ops`** | `evict_chunk`, `k_ctx`, `sleep_max_clusters`, `tool_extract_enabled`, `provenance_check`, `model` | Micro-batch frequency, sleep intensity, optional cheaper model for background memory ops |
-| **`session`** | `window_k`, `profile_max_user`, `profile_max_ai`, `max_recalled_items`, `reply_max_tokens`, `auto_sleep_min_turns`, `auto_sleep_pressure`, `auto_sleep_idle_seconds`, `auto_sleep_async` | Direct control over per-turn prompt size and automatic background sleep consolidation |
+| **`session`** | `persona_prompt`, `persona_prompt_file`, `caller_system`, `window_k`, `profile_max_user`, `profile_max_ai`, `max_recalled_items`, `read_token_budget`, `reply_max_tokens`, `auto_sleep_min_turns`, `auto_sleep_pressure`, `auto_sleep_idle_seconds`, `auto_sleep_async` | Customizable initial persona prompt, direct control over per-turn prompt size, and automatic background sleep consolidation |
 
 ---
 

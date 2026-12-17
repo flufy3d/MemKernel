@@ -113,3 +113,26 @@ def test_from_config_factory():
     assert sess.store is not None and sess.store.layout.capacity_bytes == 128 * 1024
     r = sess.chat("Hello MemKernel")
     assert r.reply
+
+
+def test_configurable_persona_prompt_and_file(tmp_path):
+    sess, llm = _make_session("memkernel", persona_prompt="You are Captain Ada, a terse systems architect.", auto_sleep_enabled=False)
+    sess.chat("Hi")
+    sys_msg = llm.calls[-1]["messages"][0]["content"]
+    assert "Captain Ada" in sys_msg
+    assert "Source trust hierarchy" in sys_msg
+
+    pf = tmp_path / "persona.md"
+    pf.write_text("You are Nova, a warm bilingual coding mentor.", encoding="utf-8")
+    sess.cfg.persona_prompt_file = str(pf)
+    sess.chat("Hello again")
+    assert "Nova" in llm.calls[-1]["messages"][0]["content"]
+
+
+def test_advance_day_defers_sleep_to_save_calls():
+    sess, llm = _make_session("memkernel", window_k=2, auto_sleep_enabled=False)
+    sess.ingest_turn("Day 1 note alpha 12345.", day=1, sleep_on_day_change=False)
+    sess.advance_day(2, consolidate=False)
+    sess.ingest_turn("Day 2 note beta 67890.", day=2, sleep_on_day_change=False)
+    assert sess.cur_day == 2
+    assert not any(c.get("tag") == "sleep_cluster" for c in llm.calls)

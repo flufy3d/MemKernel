@@ -65,9 +65,9 @@ def evaluate_locomo_dialogue(
             if i == 0 and dt:
                 u = f"[{dt}] {u}"
             a = f"{t1.get('speaker', 'SpeakerB')}: {t1.get('text', '')}" if t1 else ""
-            sess.ingest_turn(u, assistant=a, day=day_idx)
+            sess.ingest_turn(u, assistant=a, day=day_idx, sleep_on_day_change=False)
         if day_idx < len(sessions):
-            sess.end_day(day_idx + 1)
+            sess.advance_day(day_idx + 1, consolidate=False)
     sess.end_session()
 
     rows = []
