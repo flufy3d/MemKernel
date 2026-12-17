@@ -34,10 +34,13 @@
   },
   "session": {
     "arm": "memkernel",
+    "persona_prompt": "You are a helpful, direct, natural assistant for both everyday conversation and software engineering.",
+    "persona_prompt_file": null,
     "window_k": 4,
     "profile_max_user": 12,
     "profile_max_ai": 6,
     "max_recalled_items": 8,
+    "read_token_budget": 320,
     "auto_sleep_enabled": true,
     "auto_sleep_min_turns": 24,
     "auto_sleep_pressure": 0.85

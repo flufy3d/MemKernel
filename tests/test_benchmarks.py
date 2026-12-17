@@ -61,13 +61,16 @@ def test_swebench_cl_manager_worker_harness():
         seen_briefs.append(brief.as_prompt())
         return WorkerOutcome(resolved=True, summary=f"Fixed {issue['instance_id']} in worker.py:88", worker_prompt_tokens=200)
 
-    rep = run_swebench_cl_stream(
-        issues,
-        cfg,
-        worker_fn=fake_worker,
-        repo_rules=["Always run pytest -q before merging."],
-        sleep_every=2,
-        lazy_retrieval=True,
-    )
-    assert rep["n_issues"] == 2 and rep["resolved_rate"] == 1.0
-    assert "pytest -q" in seen_briefs[0]
+    for arm in ("memkernel", "lru_rag", "nomem"):
+        seen_briefs.clear()
+        rep = run_swebench_cl_stream(
+            issues,
+            cfg,
+            arm=arm,
+            worker_fn=fake_worker,
+            repo_rules=["Always run pytest -q before merging."],
+            sleep_every=2,
+            lazy_retrieval=True,
+        )
+        assert rep["arm"] == arm and rep["n_issues"] == 2 and rep["resolved_rate"] == 1.0
+        assert "pytest -q" in seen_briefs[0]

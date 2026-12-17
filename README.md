@@ -18,7 +18,9 @@ Long-context windows (1M+ tokens) with periodic 85% auto-compaction suffer from 
 - **Hardware-Enforced Trust Ring (`U > T > A`)**: user-asserted rules (`U`) can **never** be overwritten or merged by untrusted tool/CI/subagent outputs (`T`) or assistant chatter (`A`).
 - **0-Decode Local Recognition Gate**: local `Qwen3-Embedding-0.6B` (128-dim int8) + `Qwen3-Reranker-0.6B` (0-decode CUDA Graph, `< 4 GB` VRAM, ~32 ms) decides *whether* and *what* to inject—eliminating hallucinated recall (`0%` fabrication on unstored queries).
 - **Zero-Patch Minimalism**: `0` per-turn dynamic hint suffixes, `0` semantic regexes (`5/15` pure-engineering `re.*` calls total), `0` PPR (replaced by dual-seed + 1-hop shared canonical entity expansion).
-- **Manager + Ephemeral 1M Worker Pattern**: run **MemKernel** as the always-clean persistent Manager (`~1.1K` input tokens/turn), and delegate heavy multi-file source reading to disposable 1M-context Worker subagents via `build_subagent_brief()` + trust-isolated `ingest_subagent_report()`.
+- **Kernel vs. User-Space Workers (Fair Benchmarking)**: `MemKernel` stays strictly a minimal **Ring-0 memory kernel** exposing two clean syscalls (`build_subagent_brief` / `ingest_subagent_report`) rather than embedding a heavy multi-agent orchestrator.
+  - On pure memory benchmarks (**LongMemEval-S**, **LoCoMo**): run **standalone MemKernel** (no subagent) for 100% fair single-agent comparison.
+  - On continual repository coding (**SWE-Bench-CL**): hold the ephemeral coding worker strictly identical across `nomem` (stateless), `lru_rag`, and `memkernel` arms—isolating the exact value-add of the memory kernel.
 
 ---
 

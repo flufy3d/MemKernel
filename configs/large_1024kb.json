@@ -5,7 +5,7 @@
     "k_cand": 24,
     "k_one_hop_reserve": 6,
     "tau_rel": 0.05,
-    "read_token_budget": 480,
+    "read_token_budget": 512,
     "low_water_online": 0.93,
     "low_water_sleep": 0.90
   },
@@ -24,16 +24,19 @@
     "rerank_mode": "graph"
   },
   "ops": {
-    "evict_chunk": 4,
+    "evict_chunk": 6,
     "k_ctx": 32,
     "sleep_max_clusters": 20
   },
   "session": {
     "arm": "memkernel",
+    "persona_prompt": "You are a helpful, direct, natural assistant for both everyday conversation and software engineering.",
+    "persona_prompt_file": null,
     "window_k": 6,
     "profile_max_user": 12,
     "profile_max_ai": 6,
-    "max_recalled_items": 10,
+    "max_recalled_items": 12,
+    "read_token_budget": 512,
     "auto_sleep_enabled": true,
     "auto_sleep_min_turns": 60,
     "auto_sleep_pressure": 0.85

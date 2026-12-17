@@ -1,10 +1,11 @@
 {
   "store": {
     "capacity_kb": 128,
-    "m_dense": 20,
-    "k_cand": 20,
+    "m_dense": 24,
+    "k_cand": 24,
+    "k_one_hop_reserve": 6,
     "tau_rel": 0.05,
-    "read_token_budget": 320
+    "read_token_budget": 512
   },
   "llm": {
     "provider": "ollama",
@@ -18,14 +19,18 @@
     "backend": "cpu_hash"
   },
   "ops": {
-    "evict_chunk": 4,
-    "k_ctx": 24
+    "evict_chunk": 6,
+    "k_ctx": 28
   },
   "session": {
     "arm": "memkernel",
+    "persona_prompt": "You are a helpful, direct, natural assistant for both everyday conversation and software engineering.",
+    "persona_prompt_file": null,
     "window_k": 4,
     "profile_max_user": 10,
     "profile_max_ai": 4,
+    "max_recalled_items": 12,
+    "read_token_budget": 512,
     "auto_sleep_enabled": true,
     "auto_sleep_min_turns": 40,
     "auto_sleep_pressure": 0.85

@@ -447,7 +447,7 @@ class MemKernelSession:
     def end_session(self) -> dict[str, Any]:
         return self.end_day(next_day=self.cur_day)
 
-    # ---------------------------------------------------------------- Manager + 1M Subagent handoff
+    # ---------------------------------------------------------------- Ring-0 <-> Ring-3 Worker Syscalls
     def build_subagent_brief(
         self,
         task: str,
@@ -456,7 +456,11 @@ class MemKernelSession:
         max_recalled: int = 8,
         token_budget: Optional[int] = None,
     ) -> SubagentBrief:
-        """Package relevant constraints & recalled facts for an ephemeral 1M-context worker subagent."""
+        """Syscall 1 (Kernel -> User-Space): package read-only constraints & recalled facts for a worker process.
+
+        Works across all arms (`memkernel`, `lru_rag`, `nomem`) so SWE-Bench-CL controlled-variable
+        experiments run the exact same external coding worker while swapping only the memory kernel.
+        """
         with self._lock:
             recs, trace = self._retrieve(task, record_hits=True, max_items=max_recalled, token_budget=token_budget)
             sys_parts = []
@@ -475,10 +479,13 @@ class MemKernelSession:
             )
 
     def ingest_subagent_report(self, task: str, report: str, *, day: Optional[int] = None) -> dict[str, Any]:
-        """Ingest a worker subagent's deliverable strictly via the isolated src=T channel (U > T > A protected)."""
+        """Syscall 2 (User-Space -> Kernel): ingest a worker deliverable via isolated src=T (U > T > A protected)."""
         with self._lock:
             if day is not None and int(day) > self.cur_day:
-                self.end_day(int(day))
+                self.advance_day(int(day), consolidate=False)
+            if self.cfg.arm == "lru_rag" and self.lru is not None:
+                self.lru.add(f"[Task] {task}\n{report}", day=self.cur_day)
+                return {"fact_ids": [1], "chunk_ids": [], "fabricated_rejected": 0}
             if self.cfg.arm != "memkernel" or self.store is None or self.updater is None:
                 return {"fact_ids": [], "chunk_ids": [], "fabricated_rejected": 0}
             t = O.Turn(day=self.cur_day, user=f"Subagent task: {task}", tool=report, ref=self.turn_counter)
