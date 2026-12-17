@@ -19,9 +19,7 @@ from pathlib import Path
 from typing import Iterable, Optional
 
 MIN_CAPACITY_KB = 32
-MAX_CAPACITY_KB = 1024
 MIN_CAPACITY_BYTES = MIN_CAPACITY_KB * 1024
-MAX_CAPACITY_BYTES = MAX_CAPACITY_KB * 1024
 
 DEFAULT_EMBED_MODEL = "Qwen/Qwen3-Embedding-0.6B"
 DEFAULT_RERANK_MODEL = "Qwen/Qwen3-Reranker-0.6B"

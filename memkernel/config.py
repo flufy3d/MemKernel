@@ -1,4 +1,4 @@
-"""Unified configuration system for MemKernel (32 KB - 1024 KB, pluggable LLMs, prompt & sleep knobs)."""
+"""Unified configuration system for MemKernel (configurable byte budget, pluggable LLMs, persona, prompt & sleep knobs)."""
 from __future__ import annotations
 
 import json
@@ -14,8 +14,8 @@ def default_tx_bytes(capacity_bytes: int) -> int:
     """Compute a safe transaction workspace budget scaled to physical capacity."""
     if capacity_bytes <= 65536:
         return 2816
-    # Scale gently up to 16 KB at 1024 KB capacity while keeping overhead <= ~4%
-    return min(16384, max(2816, (capacity_bytes // 32) & ~63))
+    # Scale gently up to 32 KB workspace for multi-MB stores while keeping overhead tiny
+    return min(32768, max(2816, (capacity_bytes // 32) & ~63))
 
 
 def recommended_k_cand(capacity_kb: int) -> int:
@@ -32,7 +32,7 @@ DEFAULT_PERSONA_PROMPT = (
 
 @dataclass
 class StoreConfig:
-    """Fixed-byte 5-zone semantic paging store configuration (32 KB - 1024 KB)."""
+    """Configurable fixed-byte 5-zone semantic paging store configuration."""
 
     capacity_kb: int = 128
     capacity_bytes: Optional[int] = None
@@ -72,10 +72,10 @@ class StoreConfig:
         else:
             self.capacity_bytes = int(self.capacity_bytes)
             self.capacity_kb = self.capacity_bytes // 1024
-        if not (C.MIN_CAPACITY_BYTES <= self.capacity_bytes <= C.MAX_CAPACITY_BYTES):
+        if self.capacity_bytes < C.MIN_CAPACITY_BYTES:
             raise ValueError(
-                f"capacity_bytes={self.capacity_bytes} out of supported range "
-                f"[{C.MIN_CAPACITY_BYTES} (32 KB), {C.MAX_CAPACITY_BYTES} (1024 KB)]"
+                f"capacity_bytes={self.capacity_bytes} below minimum supported budget "
+                f"{C.MIN_CAPACITY_BYTES} (32 KB)"
             )
         if self.tx_bytes is None:
             self.tx_bytes = default_tx_bytes(self.capacity_bytes)
@@ -233,7 +233,7 @@ class MemKernelConfig:
 
     @classmethod
     def from_preset(cls, capacity_kb: int = 128, *, provider: str = "openai_compatible") -> "MemKernelConfig":
-        """Create a balanced preset for any capacity between 32 KB and 1024 KB."""
+        """Create a balanced preset for any physical memory capacity (>= 32 KB)."""
         k_cand = recommended_k_cand(capacity_kb)
         store = StoreConfig(
             capacity_kb=capacity_kb,

@@ -1,7 +1,7 @@
 """SWE-Bench-CL Continual Learning Harness: Manager (MemKernel) + Ephemeral 1M Worker.
 
 Demonstrates MemKernel's Manager + Worker architecture on chronologically ordered repository issues:
-  1. Manager (MemKernelSession, 32-1024 KB) retrieves repo constraints, known pitfalls, and prior fixes
+  1. Manager (MemKernelSession) retrieves repo constraints, known pitfalls, and prior fixes
      via `build_subagent_brief(issue)` (~32 ms local rerank).
   2. An ephemeral full-context Worker subagent solves the single issue with full repo access and is
      discarded immediately after (never hits 85% compaction cliffs).

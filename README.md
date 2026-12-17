@@ -1,8 +1,8 @@
 # MemKernel
 
-**Fixed-Byte Semantic Paging Memory Kernel (32 KB – 1024 KB) with Hardware-Enforced Trust Isolation (`U > T > A`) for Frontier LLM Agents.**
+**Configurable Fixed-Byte Semantic Paging Memory Kernel with Hardware-Enforced Trust Isolation (`U > T > A`) for Frontier LLM Agents.**
 
-*面向强基座智能体的定长物理字节语义分页记忆内核（32 KB – 1024 KB），零语义正则、零动态提示补丁、硬件级 `U > T > A` 防注入隔离。*
+*面向强基座智能体的可配置定长语义分页记忆内核——零语义正则、零动态提示补丁、硬件级 `U > T > A` 防注入隔离。*
 
 ---
 
@@ -14,7 +14,7 @@ Long-context windows (1M+ tokens) with periodic 85% auto-compaction suffer from 
 3. **Indirect prompt injection & unbounded cost**: untrusted tool outputs get distilled alongside user instructions, while per-turn prefill cost scales linearly with history.
 
 **MemKernel** treats agent memory like an **Operating System MMU** instead of an ever-growing chat log:
-- **Configurable Physical Byte Budget (`32 KB` – `1024 KB`)**: strict 5-zone fixed-byte layout verified by **8 physical invariants** on every state transition and atomic **Tx snapshot/rollback**.
+- **Configurable Physical Byte Budget (KB → MB+)**: strict 5-zone fixed-byte layout verified by **8 physical invariants** on every state transition and atomic **Tx snapshot/rollback**—scale smoothly from ultra-compact 32 KB embedded budgets to multi-megabyte persistent kernels without changing a single line of retrieval logic.
 - **Hardware-Enforced Trust Ring (`U > T > A`)**: user-asserted rules (`U`) can **never** be overwritten or merged by untrusted tool/CI/subagent outputs (`T`) or assistant chatter (`A`).
 - **0-Decode Local Recognition Gate**: local `Qwen3-Embedding-0.6B` (128-dim int8) + `Qwen3-Reranker-0.6B` (0-decode CUDA Graph, `< 4 GB` VRAM, ~32 ms) decides *whether* and *what* to inject—eliminating hallucinated recall (`0%` fabrication on unstored queries).
 - **Zero-Patch Minimalism**: `0` per-turn dynamic hint suffixes, `0` semantic regexes (`5/15` pure-engineering `re.*` calls total), `0` PPR (replaced by dual-seed + 1-hop shared canonical entity expansion).
@@ -38,7 +38,7 @@ flowchart LR
 
     W -->|"Micro-Batch (evict_chunk)"| MB["MicroBatchUpdater (ADD / SUPERSEDE)"]
     T["Untrusted [T] Tools / 1M Subagent Report"] --> TC["ToolChannelIngestor (src=T locked)"]
-    MB --> ST[("5-Zone Fixed-Byte Store (32 - 1024 KB)\nU > T > A Lock · 8 Invariants · Atomic Tx")]
+    MB --> ST[("5-Zone Fixed-Byte Store (Configurable Budget)\nU > T > A Lock · 8 Invariants · Atomic Tx")]
     TC --> ST
     ST -->|"Auto-Sleep (turns >= N & pressure >= 85%)"| SL["NightlyConsolidator (Dirty Clusters + Low-Water Eviction)"]
     SL --> ST
@@ -46,16 +46,19 @@ flowchart LR
 
 ---
 
-## Configurable Physical Capacity (`32 KB` – `1024 KB`)
+## Configurable Physical Capacity
 
-Inspect exact 5-zone allocations anytime with `memkernel layout`:
+Inspect exact 5-zone allocations for any capacity tier with `memkernel layout`:
 
-| Capacity | Active Index Slots (`I`) | Entities (`E`) | Edges (`G`) | Token Pages (`P` × 16 tok) | Pure Atomic Fact Capacity | Per-Turn LLM Prompt |
+| Example Preset | Active Index Slots (`I`) | Entities (`E`) | Edges (`G`) | Token Pages (`P` × 16 tok) | Pure Atomic Fact Capacity | Per-Turn LLM Prompt |
 | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
 | **32 KB** (Extreme Research) | 102 | 106 | 184 | 178 | ~2,848 tok | ~1.1K tok |
 | **128 KB** (Recommended Default) | 433 | 451 | 781 | 754 | ~12,064 tok (~3–5K raw turns) | ~1.1K tok |
 | **512 KB** (Multi-Project Power) | 1,733 | 1,804 | 3,125 | 3,017 | ~48,272 tok | ~1.1K tok |
-| **1024 KB** (Max 1 MB Kernel) | 3,523 | 3,666 | 6,351 | 6,128 | ~98,048 tok | ~1.1K tok |
+| **1 MB** (Large Single Kernel) | 3,467 | 3,608 | 6,251 | 6,031 | ~96,496 tok | ~1.1K tok |
+| **4 MB** (Multi-MB Kernel) | 14,205 | 14,783 | 25,609 | 24,703 | ~395,248 tok | ~1.1K tok |
+
+*Capacity scales linearly via `store.capacity_kb` (from 32 KB upward to multi-MB in-memory kernels, with future uint32/disk-backed tiers extending smoothly to GB scale) while keeping per-turn LLM prompt tokens flat.*
 
 ---
 
@@ -131,8 +134,8 @@ session.save("runs/my_brain.npz")
 ### 4. CLI & Glass-Box WebUI
 
 ```bash
-# Inspect exact 5-zone byte budgets across 32 - 1024 KB
-memkernel layout
+# Inspect exact 5-zone byte budgets across any capacity tiers
+memkernel layout --kb 32 128 512 1024 4096
 
 # Run static AST elegance audit (verifies re.* <= 15 and 0 dynamic hints)
 memkernel audit
@@ -150,7 +153,7 @@ pytest
 
 | Group | Key Parameters | Effect |
 | :--- | :--- | :--- |
-| **`store`** | `capacity_kb` (`32..1024`), `m_dense`, `k_cand`, `tau_rel`, `read_token_budget`, `low_water_online`, `low_water_sleep` | Physical byte size, retrieval breadth, reranker gate threshold, and recall token budget |
+| **`store`** | `capacity_kb` (`>= 32`), `m_dense`, `k_cand`, `tau_rel`, `read_token_budget`, `low_water_online`, `low_water_sleep` | Configurable physical byte budget, retrieval breadth, reranker gate threshold, and recall token budget |
 | **`llm`** | `provider`, `base_url`, `model`, `api_key_env`, `reasoning_effort`, `json_schema_mode` (`strict`/`json_object`/`prompt`), `use_cache` | Works with any cloud or local OpenAI-compatible server |
 | **`retrieval`** | `backend` (`local_qwen`/`openai_api`/`cpu_hash`), `embed_model`, `rerank_model`, `rerank_mode` (`graph`/`shared`/`full`) | Local 0.6B GPU gate, cloud embeddings API, or pure CPU |
 | **`ops`** | `evict_chunk`, `k_ctx`, `sleep_max_clusters`, `tool_extract_enabled`, `provenance_check`, `model` | Micro-batch frequency, sleep intensity, optional cheaper model for background memory ops |
@@ -160,7 +163,7 @@ pytest
 
 ## Roadmap
 
-- [x] Configurable 32 KB – 1024 KB 5-zone semantic paging kernel with 8 invariants & `U > T > A` lock
+- [x] Configurable fixed-byte 5-zone semantic paging kernel with 8 invariants & `U > T > A` lock
 - [x] Universal OpenAI-compatible + local Ollama/vLLM + OpenCode Go backends
 - [x] Auto-sleep consolidation (`turns + pressure` & optional idle/async trigger)
 - [x] First-class Manager + Ephemeral 1M Subagent handoff API (`build_subagent_brief` / `ingest_subagent_report`)

@@ -1,4 +1,4 @@
-"""Tests for unified MemKernelConfig (32 KB - 1024 KB, presets, JSON roundtrip, env overrides)."""
+"""Tests for unified MemKernelConfig (configurable capacities, presets, JSON roundtrip, env overrides)."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -8,16 +8,14 @@ import pytest
 from memkernel.config import MemKernelConfig, StoreConfig
 
 
-def test_capacity_bounds_32kb_to_1024kb():
-    for kb in (32, 64, 128, 256, 512, 1024):
+def test_capacity_scaling_and_min_bound():
+    for kb in (32, 64, 128, 256, 512, 1024, 4096):
         sc = StoreConfig(capacity_kb=kb)
         assert sc.capacity_bytes == kb * 1024
         assert sc.tx_bytes is not None and sc.tx_bytes >= 2816
 
     with pytest.raises(ValueError):
         StoreConfig(capacity_kb=16)
-    with pytest.raises(ValueError):
-        StoreConfig(capacity_kb=2048)
 
 
 def test_presets_and_json_roundtrip(tmp_path: Path):
@@ -38,7 +36,7 @@ def test_repo_config_presets_load_cleanly():
     assert len(files) >= 4
     for f in files:
         cfg = MemKernelConfig.from_file(f)
-        assert 32 <= cfg.store.capacity_kb <= 1024
+        assert cfg.store.capacity_kb >= 32
 
 
 def test_env_overrides(monkeypatch):

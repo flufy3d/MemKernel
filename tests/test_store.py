@@ -1,4 +1,4 @@
-"""Tests for MemKernelStore across 32 KB - 1024 KB, invariants, U>T>A lock, Tx, eviction, and persistence."""
+"""Tests for MemKernelStore across configurable capacities (32 KB to multi-MB), invariants, U>T>A lock, Tx, eviction, and persistence."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -27,7 +27,7 @@ def _make_store(kb: int = 32, **kwargs) -> MemKernelStore:
     )
 
 
-@pytest.mark.parametrize("kb", [32, 64, 128, 256, 512, 1024])
+@pytest.mark.parametrize("kb", [32, 64, 128, 256, 512, 1024, 4096])
 def test_layout_and_write_across_full_range(kb: int):
     L = compute_layout(capacity_bytes=kb * 1024)
     assert L.layout_bytes <= kb * 1024

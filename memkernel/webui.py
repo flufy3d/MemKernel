@@ -2,7 +2,7 @@
 
 Interactive inspection & live configuration:
 - Chat & Software Engineering modes + untrusted [T] tool/subagent output box (live U > T > A demo)
-- Live configuration controls: capacity (32 - 1024 KB), window_k, max_recalled_items, model, auto-sleep
+- Live configuration controls: physical capacity (KB), window_k, max_recalled_items, persona, model, auto-sleep
 - Side-by-side comparison: MemKernel vs same-backbone NoMem (reply + prompt tokens + latency)
 - Real-time glass-box panels: 5-zone physical byte map, 3-section <profile>, active items,
   0-decode Reranker score trace, and static AST elegance badge.
@@ -311,7 +311,8 @@ HTML_PAGE = r"""<!doctype html>
       <option value="128" selected>128 KB</option>
       <option value="256">256 KB</option>
       <option value="512">512 KB</option>
-      <option value="1024">1024 KB</option>
+      <option value="1024">1 MB</option>
+      <option value="4096">4 MB</option>
     </select>
     <input id="modelInp" style="width:170px;" placeholder="model name" onchange="updateOpts()"/>
     <select id="modeSel" onchange="updateOpts()">
@@ -497,7 +498,7 @@ def main(argv: Optional[list[str]] = None) -> None:
     ap = argparse.ArgumentParser(description="MemKernel Glass-Box WebUI")
     ap.add_argument("--config", default=None, help="Path to JSON/YAML config file")
     ap.add_argument("--provider", default=None, help="Preset provider (openai_compatible|deepseek|ollama|vllm|opencode_go|mock)")
-    ap.add_argument("--capacity-kb", type=int, default=None, help="Physical memory capacity in KB (32..1024)")
+    ap.add_argument("--capacity-kb", type=int, default=None, help="Physical memory capacity in KB (>= 32)")
     ap.add_argument("--model", default=None, help="Override LLM model")
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8847)

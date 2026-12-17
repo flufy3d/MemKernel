@@ -1,4 +1,4 @@
-"""MemKernel: Fixed-byte semantic paging memory kernel (32 KB - 1024 KB) for frontier LLM agents."""
+"""MemKernel: Configurable fixed-byte semantic paging memory kernel for frontier LLM agents."""
 from __future__ import annotations
 
 __version__ = "0.1.0"

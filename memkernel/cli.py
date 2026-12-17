@@ -86,7 +86,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     ap = argparse.ArgumentParser(prog="memkernel", description="MemKernel CLI")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
-    p_lay = sub.add_parser("layout", help="Inspect exact 5-zone physical byte layout for 32..1024 KB")
+    p_lay = sub.add_parser("layout", help="Inspect exact 5-zone physical byte layout for any capacity (KB)")
     p_lay.add_argument("--kb", type=int, nargs="+", default=[32, 64, 128, 256, 512, 1024])
     p_lay.set_defaults(func=_cmd_layout)
 

@@ -1,4 +1,4 @@
-"""MemKernel fixed-byte 5-zone semantic paging store (32 KB - 1024 KB, pure CPU, zero regex, zero PPR).
+"""MemKernel configurable fixed-byte 5-zone semantic paging store (pure CPU, zero regex, zero PPR).
 
 Physical 5-zone fixed-byte layout (layout_bytes <= capacity_bytes strictly enforced):
   1. Page Pool     P pages x 52 B    (4 B header + 16 x 3 B uint24 token IDs)
@@ -40,7 +40,7 @@ DEFAULT_DIM = C.EMBED_DIM                                           # 128
 INDEX_META_BYTES = 8
 INDEX_ENTRY_BYTES = DEFAULT_DIM + INDEX_META_BYTES                  # 136 B
 ITEM_ENTRY_BYTES = 28
-ENT_ENTRY_BYTES = 14                                                # uint32 name_off supports 32 KB .. 1024 KB+ safely
+ENT_ENTRY_BYTES = 14                                                # uint32 name_off supports multi-MB+ Name Arena safely
 NAME_BYTES_PER_ENT = 15
 EDGE_ENTRY_BYTES = 4
 REF_TX_BYTES = 2816
@@ -235,10 +235,8 @@ def compute_layout(
     item_mult: float = 0.95,
 ) -> StoreLayout:
     cap = int(capacity_bytes)
-    if not (C.MIN_CAPACITY_BYTES <= cap <= C.MAX_CAPACITY_BYTES):
-        raise ValueError(
-            f"capacity_bytes={cap} out of supported range [{C.MIN_CAPACITY_BYTES}, {C.MAX_CAPACITY_BYTES}]"
-        )
+    if cap < C.MIN_CAPACITY_BYTES:
+        raise ValueError(f"capacity_bytes={cap} below minimum {C.MIN_CAPACITY_BYTES} (32 KB)")
     tx_b = default_tx_bytes(cap) if tx_bytes is None else int(tx_bytes)
     avail = cap - tx_b
     if avail <= 0:
@@ -309,7 +307,7 @@ class ReadHit:
 
 # ================================================================== MemKernelStore
 class MemKernelStore:
-    """Fixed-byte 5-zone semantic paging engine (32 KB - 1024 KB, pure CPU)."""
+    """Configurable fixed-byte 5-zone semantic paging engine (pure CPU)."""
 
     def __init__(self, tokenizer, embedder, reranker=None, config: Optional[StoreConfig] = None):
         self.tok = tokenizer
