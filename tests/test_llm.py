@@ -23,8 +23,8 @@ def test_extract_json_object_handles_fences_and_prose():
 
 
 def test_openai_compatible_url_normalization():
-    c1 = OpenAICompatibleClient(base_url="http://127.0.0.1:11434/v1", model="qwen2.5:14b", api_key="ollama")
-    assert c1.chat_url == "http://127.0.0.1:11434/v1/chat/completions"
+    c1 = OpenAICompatibleClient(base_url="http://127.0.0.1:8080/v1", model="local-model", api_key="EMPTY")
+    assert c1.chat_url == "http://127.0.0.1:8080/v1/chat/completions"
 
     c2 = OpenAICompatibleClient(base_url="https://api.deepseek.com/v1/chat/completions", model="deepseek-chat", api_key="k")
     assert c2.chat_url == "https://api.deepseek.com/v1/chat/completions"
@@ -48,6 +48,6 @@ def test_build_llm_client_factory():
     obj, resp = m.chat_json([{"role": "user", "content": "hi"}], "s", {})
     assert obj is None and resp.model == "test-m"
 
-    c = build_llm_client(LLMConfig(provider="ollama", base_url="http://127.0.0.1:11434/v1", model="qwen", api_key="ollama"))
+    c = build_llm_client(LLMConfig(provider="llama_cpp", base_url="http://127.0.0.1:8080/v1", model="local-model", api_key="EMPTY"))
     assert isinstance(c, OpenAICompatibleClient)
     assert not c.enforce_go_billing

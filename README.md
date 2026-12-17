@@ -35,7 +35,7 @@ flowchart LR
     Z --> P
     K["3-Section <profile> (Pure CPU)"] --> P
     W["Sliding Window (window_k turns)"] --> P
-    P --> LLM["Pluggable LLM Backend (OpenAI / DeepSeek / Ollama / vLLM / OpenCode Go)"]
+    P --> LLM["Pluggable LLM Backend (OpenAI / DeepSeek / llama.cpp / vLLM / OpenCode Go)"]
     LLM --> OUT["Reply + Native Tool Calls"]
 
     W -->|"Micro-Batch (evict_chunk)"| MB["MicroBatchUpdater (ADD / SUPERSEDE)"]
@@ -102,7 +102,7 @@ Copy `.env.example` to `.env` (git-ignored) and pick any preset in [`configs/`](
 - `configs/benchmark_opencode_go.json` — Cost-optimized 128 KB benchmark preset for OpenCode Go (`enforce_go_billing=true`, `use_cache=true`, `evict_chunk=6`)
 - `configs/strict_32kb.json` — Extreme 32 KB pressure preset (with optional OpenCode Go billing guard)
 - `configs/large_1024kb.json` — 1 MB high-capacity multi-project preset
-- `configs/local_ollama.json` — 100% local Ollama / vLLM / llama.cpp preset
+- `configs/local_llamacpp.json` — 100% local `llama.cpp` (`llama-server`, native GBNF strict JSON Schema) preset
 
 ### 3. Python API (Chat, Coding & Manager + 1M Subagent)
 
@@ -166,7 +166,7 @@ pytest
 ## Roadmap
 
 - [x] Configurable fixed-byte 5-zone semantic paging kernel with 8 invariants & `U > T > A` lock
-- [x] Universal OpenAI-compatible + local Ollama/vLLM + OpenCode Go backends
+- [x] Universal OpenAI-compatible + local `llama.cpp` / vLLM + OpenCode Go backends
 - [x] Auto-sleep consolidation (`turns + pressure` & optional idle/async trigger)
 - [x] First-class Manager + Ephemeral 1M Subagent handoff API (`build_subagent_brief` / `ingest_subagent_report`)
 - [x] Glass-Box WebUI & CLI (`memkernel`)

@@ -85,7 +85,7 @@ class StoreConfig:
 class LLMConfig:
     """Pluggable LLM backend configuration (OpenAI-compatible cloud or local servers, OpenCode Go, Mock)."""
 
-    provider: str = "openai_compatible"  # openai_compatible | opencode_go | deepseek | openai | ollama | vllm | mock
+    provider: str = "openai_compatible"  # openai_compatible | opencode_go | deepseek | openai | llama_cpp | vllm | mock
     base_url: str = "https://api.openai.com/v1"
     model: str = "deepseek-chat"
     fast_model: Optional[str] = None
@@ -255,11 +255,11 @@ class MemKernelConfig:
             llm.base_url = "https://api.deepseek.com/v1"
             llm.model = "deepseek-chat"
             llm.api_key_env = "DEEPSEEK_API_KEY"
-        elif provider == "ollama":
-            llm.base_url = "http://127.0.0.1:11434/v1"
-            llm.model = "qwen2.5:14b"
-            llm.api_key = "ollama"
-            llm.json_schema_mode = "json_object"
+        elif provider == "llama_cpp":
+            llm.base_url = "http://127.0.0.1:8080/v1"
+            llm.model = "local-model"
+            llm.api_key = "EMPTY"
+            llm.json_schema_mode = "strict"
         elif provider == "vllm":
             llm.base_url = "http://127.0.0.1:8000/v1"
             llm.model = "Qwen/Qwen2.5-32B-Instruct"

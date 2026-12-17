@@ -19,7 +19,7 @@ def test_capacity_scaling_and_min_bound():
 
 
 def test_presets_and_json_roundtrip(tmp_path: Path):
-    for prov in ("openai_compatible", "deepseek", "ollama", "vllm", "opencode_go", "mock"):
+    for prov in ("openai_compatible", "deepseek", "llama_cpp", "vllm", "opencode_go", "mock"):
         cfg = MemKernelConfig.from_preset(256, provider=prov)
         assert cfg.store.capacity_kb == 256
         out = tmp_path / f"{prov}.json"

@@ -3,7 +3,7 @@
 Supported backends:
 1. local_qwen: Qwen/Qwen3-Embedding-0.6B (128-dim Matryoshka int8) +
    Qwen/Qwen3-Reranker-0.6B (0-decode CUDA Graph recognition gate, <4 GB VRAM).
-2. openai_api: Any OpenAI-compatible `/v1/embeddings` API (cloud or Ollama/vLLM, zero local GPU).
+2. openai_api: Any OpenAI-compatible `/v1/embeddings` API (cloud or llama.cpp/vLLM, zero local GPU).
 3. cpu_hash:   Deterministic pure-CPU CharTokenizer + HashEmbedder + LexReranker (CI / offline / tests).
 """
 from __future__ import annotations
@@ -165,7 +165,7 @@ class LexReranker:
 
 # ---------------------------------------------------------------- OpenAI-compatible Embeddings API
 class OpenAIEmbeddingClient:
-    """Zero-GPU OpenAI-compatible `/v1/embeddings` client (cloud API, Ollama, or vLLM)."""
+    """Zero-GPU OpenAI-compatible `/v1/embeddings` client (cloud API, llama.cpp, or vLLM)."""
 
     def __init__(
         self,

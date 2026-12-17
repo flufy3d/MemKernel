@@ -1,7 +1,7 @@
 """Pluggable LLM backends for MemKernel.
 
-Supports ANY OpenAI-compatible endpoint (OpenAI, DeepSeek, OpenRouter, Ollama, vLLM,
-llama.cpp server, LM Studio, OpenCode Go) with zero third-party SDK dependencies,
+Supports ANY OpenAI-compatible endpoint (OpenAI, DeepSeek, OpenRouter, llama.cpp server, vLLM,
+OpenCode Go) with zero third-party SDK dependencies,
 optional disk caching, sanitized JSONL audit logging, and strict/fallback JSON parsing.
 """
 from __future__ import annotations

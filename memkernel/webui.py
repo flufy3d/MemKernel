@@ -497,7 +497,7 @@ def make_handler(app: WebUIApp):
 def main(argv: Optional[list[str]] = None) -> None:
     ap = argparse.ArgumentParser(description="MemKernel Glass-Box WebUI")
     ap.add_argument("--config", default=None, help="Path to JSON/YAML config file")
-    ap.add_argument("--provider", default=None, help="Preset provider (openai_compatible|deepseek|ollama|vllm|opencode_go|mock)")
+    ap.add_argument("--provider", default=None, help="Preset provider (openai_compatible|deepseek|llama_cpp|vllm|opencode_go|mock)")
     ap.add_argument("--capacity-kb", type=int, default=None, help="Physical memory capacity in KB (>= 32)")
     ap.add_argument("--model", default=None, help="Override LLM model")
     ap.add_argument("--host", default="127.0.0.1")
