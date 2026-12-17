@@ -1,0 +1,45 @@
+{
+  "store": {
+    "capacity_kb": 32,
+    "m_dense": 16,
+    "k_cand": 16,
+    "k_one_hop_reserve": 4,
+    "tau_rel": 0.05,
+    "read_token_budget": 320,
+    "low_water_online": 0.93,
+    "low_water_sleep": 0.90
+  },
+  "llm": {
+    "provider": "opencode_go",
+    "base_url": "https://opencode.ai/inference/go/openai/v1",
+    "usage_url": "https://opencode.ai/inference/go/v1/usage",
+    "model": "deepseek-v4.1-flash",
+    "fast_model": "deepseek-v4.1-flash-fast",
+    "api_key_env": "OPENCODE_API_KEY",
+    "reasoning_effort": "none",
+    "json_schema_mode": "strict",
+    "enforce_go_billing": true,
+    "use_cache": false
+  },
+  "retrieval": {
+    "backend": "local_qwen",
+    "embed_model": "Qwen/Qwen3-Embedding-0.6B",
+    "rerank_model": "Qwen/Qwen3-Reranker-0.6B",
+    "rerank_mode": "graph"
+  },
+  "ops": {
+    "evict_chunk": 4,
+    "k_ctx": 24,
+    "sleep_max_clusters": 12
+  },
+  "session": {
+    "arm": "memkernel",
+    "window_k": 4,
+    "profile_max_user": 12,
+    "profile_max_ai": 6,
+    "max_recalled_items": 8,
+    "auto_sleep_enabled": true,
+    "auto_sleep_min_turns": 24,
+    "auto_sleep_pressure": 0.85
+  }
+}

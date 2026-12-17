@@ -1,0 +1,33 @@
+{
+  "store": {
+    "capacity_kb": 128,
+    "m_dense": 20,
+    "k_cand": 20,
+    "tau_rel": 0.05,
+    "read_token_budget": 320
+  },
+  "llm": {
+    "provider": "ollama",
+    "base_url": "http://127.0.0.1:11434/v1",
+    "model": "qwen2.5:14b",
+    "api_key": "ollama",
+    "json_schema_mode": "json_object",
+    "use_cache": false
+  },
+  "retrieval": {
+    "backend": "cpu_hash"
+  },
+  "ops": {
+    "evict_chunk": 4,
+    "k_ctx": 24
+  },
+  "session": {
+    "arm": "memkernel",
+    "window_k": 4,
+    "profile_max_user": 10,
+    "profile_max_ai": 4,
+    "auto_sleep_enabled": true,
+    "auto_sleep_min_turns": 40,
+    "auto_sleep_pressure": 0.85
+  }
+}
