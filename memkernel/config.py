@@ -172,7 +172,7 @@ class OpsConfig:
     update_style_focus: bool = True
     provenance_check: bool = True
     provenance_fallback_episodic: bool = True
-    residual_audit_enabled: bool = False
+    residual_audit_enabled: bool = True
     residual_cov_threshold: float = 0.65
     residual_uncovered_ratio: float = 0.55
     model: Optional[str] = None  # Optional override model for background memory ops

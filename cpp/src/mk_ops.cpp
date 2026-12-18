@@ -710,11 +710,14 @@ MicroBatchResult MicroBatchUpdater::process(
             }
         }
 
-        // First pass: fast local lexical distinctive-word residual filter on [U] user turns ONLY
+        // First pass: fast local lexical distinctive-word residual filter on factual [U] turns ONLY
+        // Only audit turns where primary extraction already emitted >= 1 fact (|Y_t| > 0):
+        // primary extractor decides factuality; D(t, Y_t) verifies partial-omission completeness.
         std::vector<size_t> lex_candidates;
         std::vector<double> lex_uncov_ratios;
         std::vector<std::string> cand_turn_blobs;
         for (size_t idx = 0; idx < turns.size(); ++idx) {
+            if (turn_fact_texts[idx].empty()) continue;
             std::string u = clean_text(turns[idx].user);
             if (u.empty()) continue;
             // Skip pure short user questions
@@ -772,9 +775,7 @@ MicroBatchResult MicroBatchUpdater::process(
                         max_sim = 1.0;  // skip audit cleanly if embedder unavailable
                     }
                 }
-                const bool sem_gap = (turn_fact_texts[idx].empty() && lex_uncov_ratios[ci] >= 0.70) ||
-                                     (max_sim < cfg_.residual_cov_threshold);
-                if (sem_gap) {
+                if (max_sim < cfg_.residual_cov_threshold) {
                     flagged_turns.push_back(idx);
                 }
             }

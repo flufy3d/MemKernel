@@ -21,6 +21,7 @@
     "reasoning_effort": "none",
     "json_schema_mode": "strict",
     "enforce_go_billing": true,
+    "min_interval_s": 0.8,
     "use_cache": true
   },
   "retrieval": {

@@ -32,7 +32,7 @@ struct OpsConfig {
     bool update_style_focus = true;
     bool provenance_check = true;
     bool provenance_fallback_episodic = true;
-    bool residual_audit_enabled = false;
+    bool residual_audit_enabled = true;
     double residual_cov_threshold = 0.65;
     double residual_uncovered_ratio = 0.55;
     std::string model;  // optional override model (empty -> LLMClient default)
