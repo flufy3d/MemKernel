@@ -21,8 +21,8 @@ from typing import Iterable, Optional
 MIN_CAPACITY_KB = 32
 MIN_CAPACITY_BYTES = MIN_CAPACITY_KB * 1024
 
-DEFAULT_EMBED_MODEL = "Qwen/Qwen3-Embedding-0.6B"
-DEFAULT_RERANK_MODEL = "Qwen/Qwen3-Reranker-0.6B"
+DEFAULT_EMBED_MODEL = "qwen3-embedding-0.6b-bf16.gguf"
+DEFAULT_RERANK_MODEL = "qwen3-reranker-0.6b-bf16.gguf"
 EMBED_FULL_DIM = 1024
 EMBED_DIM = 128
 EMBED_QUERY_TASK = "Given a question, retrieve the stored memory notes that answer it"
@@ -136,27 +136,22 @@ def summarize(xs: Iterable[float], nd: int = 2) -> dict:
 
 
 def vram_stats(reset_peak: bool = False) -> dict:
-    """Inspect CUDA memory strictly via torch.cuda API (never invokes nvidia-smi)."""
+    """Inspect CUDA memory via native llama.cpp/ggml backend API (never invokes nvidia-smi or torch)."""
+    _ = reset_peak
     try:
-        import torch
-    except ImportError:
+        from . import _native
+        info = _native.query_gpu_mem_info()
+    except Exception:
         return {"cuda": False}
-    if not torch.cuda.is_available():
+    if not info.available:
         return {"cuda": False}
-    torch.cuda.synchronize()
-    free_b, total_b = torch.cuda.mem_get_info()
-    out = {
+    return {
         "cuda": True,
-        "used_vram_mb": round((total_b - free_b) / 2**20, 1),
-        "total_vram_mb": round(total_b / 2**20, 1),
-        "torch_alloc_mb": round(torch.cuda.memory_allocated() / 2**20, 1),
-        "torch_reserved_mb": round(torch.cuda.memory_reserved() / 2**20, 1),
-        "torch_peak_alloc_mb": round(torch.cuda.max_memory_allocated() / 2**20, 1),
-        "torch_peak_reserved_mb": round(torch.cuda.max_memory_reserved() / 2**20, 1),
+        "device": info.device_name,
+        "used_vram_mb": round(float(info.used_mb), 1),
+        "free_vram_mb": round(float(info.free_mb), 1),
+        "total_vram_mb": round(float(info.total_mb), 1),
     }
-    if reset_peak:
-        torch.cuda.reset_peak_memory_stats()
-    return out
 
 
 # ---------------------------------------------------------------- Pure-engineering text primitives

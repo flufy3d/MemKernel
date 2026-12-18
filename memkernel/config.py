@@ -117,11 +117,14 @@ class LLMConfig:
 class RetrievalConfig:
     """Pluggable embedding, reranker, and tokenizer configuration."""
 
-    backend: str = "local_qwen"  # local_qwen | openai_api | cpu_hash
+    backend: str = "llama_cpp"  # llama_cpp | openai_api | cpu_hash
     embed_model: str = C.DEFAULT_EMBED_MODEL
     rerank_model: str = C.DEFAULT_RERANK_MODEL
-    rerank_mode: str = "graph"   # graph | shared | full
-    device: Optional[str] = None
+    device: Optional[str] = None  # None/"cuda" -> GPU offload, "cpu" -> CPU AVX2 (n_gpu_layers=0)
+    n_gpu_layers: int = 999
+    rerank_chunk_size: int = 8
+    n_threads: int = 0
+    flash_attn: bool = True
     embed_dim: int = C.EMBED_DIM
     use_cache: bool = True
     cache_dir: str = ".memkernel_cache/retrieval"
@@ -285,7 +288,7 @@ class MemKernelConfig:
             auto_sleep_min_turns=24 if capacity_kb <= 48 else 40,
             auto_sleep_pressure=0.85,
         )
-        retrieval = RetrievalConfig(backend="cpu_hash" if provider == "mock" else "local_qwen")
+        retrieval = RetrievalConfig(backend="cpu_hash" if provider == "mock" else "llama_cpp")
         return cls(store=store, llm=llm, retrieval=retrieval, ops=ops, session=session)
 
     def apply_env_overrides(self) -> "MemKernelConfig":

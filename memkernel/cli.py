@@ -41,7 +41,7 @@ def _cmd_chat(args) -> int:
     if args.window_k is not None:
         cfg.session.window_k = args.window_k
 
-    sess = MemKernelSession.from_config(cfg, lazy_retrieval=(cfg.retrieval.backend != "local_qwen"))
+    sess = MemKernelSession.from_config(cfg, lazy_retrieval=(cfg.retrieval.backend != "llama_cpp"))
     if args.load:
         sess.load(args.load)
     print(

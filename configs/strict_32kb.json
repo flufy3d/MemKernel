@@ -22,10 +22,11 @@
     "use_cache": false
   },
   "retrieval": {
-    "backend": "local_qwen",
-    "embed_model": "Qwen/Qwen3-Embedding-0.6B",
-    "rerank_model": "Qwen/Qwen3-Reranker-0.6B",
-    "rerank_mode": "graph"
+    "backend": "llama_cpp",
+    "embed_model": "qwen3-embedding-0.6b-bf16.gguf",
+    "rerank_model": "qwen3-reranker-0.6b-bf16.gguf",
+    "n_gpu_layers": 999,
+    "rerank_chunk_size": 8
   },
   "ops": {
     "evict_chunk": 4,

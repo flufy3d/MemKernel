@@ -3,11 +3,15 @@
 .env.*
 !.env.example
 
-# Python
+# Python & native build artifacts
 __pycache__/
 *.py[cod]
 *$py.class
 *.egg-info/
+*.so
+*.pyd
+*.dll
+*.dylib
 dist/
 build/
 .pytest_cache/
