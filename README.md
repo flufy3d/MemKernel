@@ -78,6 +78,7 @@ Evaluated on **3.3× over-capacity** mixed daily chat + software engineering dia
 | `Full-Context` (1M window) | 94.4% | 96.4% | 75.0% | 87.5% | 0 | 0/16 | 12,604 |
 
 - On multi-domain held-out suites (32 KB): **95.6%** on live over-cap dialogues (`+18.7 pp` over patch-heavy predecessor, `100%` anchors), **90.5%** cross-lingual, **90.0%** universal (`chat_en` 94.4%, `code_collab` 96.7%), and **94.7%** bidirectional debiased naturalness win rate.
+- On **LongMemEval-S 100 stratified pilot (128 KB, `deepseek-v4.1-flash`)** via C++ `libmemkernel.so` + `llama.cpp` ([`docs/longmemeval_s_cpp.md`](docs/longmemeval_s_cpp.md)): **70.00%** overall accuracy, **85.00%** abstention, **802.3** mean prompt tokens, `$0.00` billed cost.
 - On **LoCoMo full 10 dialogues (1,986 QAs, 128 KB, `deepseek-v4.1-flash`)** via C++ `libmemkernel.so` + `llama.cpp` ([`docs/stage5_regression.md`](docs/stage5_regression.md)):
   - C++ Core Exact Replay: **Cat 1–4 61.36%** (`+0.00 pp`), **Cat 5 93.27%** (`+0.00 pp`), **All 68.53%** (`+0.00 pp`) vs. frozen Python `v0.4b` reference (`99.90%` cache hit rate).
   - Live `llama.cpp` GPU BF16: **Cat 1–4 61.43%**, **Cat 5 92.83%**, **All 68.48%** (`2.78 GB` dual-model VRAM).
