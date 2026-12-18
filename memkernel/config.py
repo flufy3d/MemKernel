@@ -84,6 +84,13 @@ class StoreConfig:
             )
         if self.tx_bytes is None:
             self.tx_bytes = default_tx_bytes(self.capacity_bytes)
+        if self.k_cand < 1:
+            raise ValueError(f"k_cand={self.k_cand} must be >= 1")
+        if self.k_one_hop_reserve < 0 or (self.k_cand > 1 and self.k_one_hop_reserve >= self.k_cand):
+            raise ValueError(
+                f"k_one_hop_reserve={self.k_one_hop_reserve} must be in [0, k_cand-1] "
+                f"(k_cand={self.k_cand}); scale k_one_hop_reserve with k_cand so 1-hop cannot crowd out dense recall."
+            )
 
 
 @dataclass
@@ -194,6 +201,13 @@ class MemKernelConfig:
     retrieval: RetrievalConfig = field(default_factory=RetrievalConfig)
     ops: OpsConfig = field(default_factory=OpsConfig)
     session: SessionConfig = field(default_factory=SessionConfig)
+
+    def __post_init__(self) -> None:
+        if self.session.max_recalled_items > self.store.k_cand:
+            raise ValueError(
+                f"session.max_recalled_items={self.session.max_recalled_items} exceeds "
+                f"store.k_cand={self.store.k_cand}"
+            )
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)

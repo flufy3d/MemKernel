@@ -869,6 +869,7 @@ mk_status_t mk_session_recall(
         out_result->used_tokens = pkg.read.used_tokens;
         out_result->profile_block = dup_cstr(pkg.profile_block);
         out_result->recalled_block = dup_cstr(pkg.recalled_block);
+        out_result->cache_hit = pkg.cache_hit;
         if (!pkg.read.selected_iids.empty()) {
             out_result->n_selected = pkg.read.selected_iids.size();
             out_result->selected_iids = static_cast<uint16_t *>(std::malloc(pkg.read.selected_iids.size() * sizeof(uint16_t)));
@@ -939,6 +940,78 @@ mk_status_t mk_session_ingest_turn(
         set_error("unknown error");
         return MK_ERR_INTERNAL;
     }
+}
+
+mk_status_t mk_session_prefetch(
+    mk_session_t * session,
+    const char * partial_text,
+    int32_t max_items,
+    int32_t token_budget
+) {
+    if (!session || !session->impl) { set_error("null session"); return MK_ERR_INVALID_ARG; }
+    try {
+        clear_error();
+        session->impl->prefetch(
+            partial_text ? partial_text : "",
+            max_items > 0 ? std::optional<int32_t>(max_items) : std::nullopt,
+            token_budget > 0 ? std::optional<int32_t>(token_budget) : std::nullopt
+        );
+        return MK_OK;
+    } catch (const std::exception & e) { return translate_exception(e); }
+    catch (...) { set_error("unknown error"); return MK_ERR_INTERNAL; }
+}
+
+mk_status_t mk_session_wait_prefetch(mk_session_t * session) {
+    if (!session || !session->impl) { set_error("null session"); return MK_ERR_INVALID_ARG; }
+    try { clear_error(); session->impl->wait_prefetch(); return MK_OK; }
+    catch (const std::exception & e) { return translate_exception(e); }
+    catch (...) { set_error("unknown error"); return MK_ERR_INTERNAL; }
+}
+
+mk_status_t mk_session_pause(mk_session_t * session) {
+    if (!session || !session->impl) { set_error("null session"); return MK_ERR_INVALID_ARG; }
+    try { clear_error(); session->impl->pause(); return MK_OK; }
+    catch (const std::exception & e) { return translate_exception(e); }
+    catch (...) { set_error("unknown error"); return MK_ERR_INTERNAL; }
+}
+
+mk_status_t mk_session_resume(mk_session_t * session) {
+    if (!session || !session->impl) { set_error("null session"); return MK_ERR_INVALID_ARG; }
+    try { clear_error(); session->impl->resume(); return MK_OK; }
+    catch (const std::exception & e) { return translate_exception(e); }
+    catch (...) { set_error("unknown error"); return MK_ERR_INTERNAL; }
+}
+
+bool mk_session_is_paused(const mk_session_t * session) {
+    if (!session || !session->impl) return false;
+    return session->impl->is_paused();
+}
+
+mk_status_t mk_session_set_gpu_priority(mk_session_t * session, mk_gpu_priority_t priority) {
+    if (!session || !session->impl) { set_error("null session"); return MK_ERR_INVALID_ARG; }
+    try {
+        clear_error();
+        session->impl->set_gpu_priority(static_cast<int32_t>(priority));
+        return MK_OK;
+    } catch (const std::exception & e) { return translate_exception(e); }
+    catch (...) { set_error("unknown error"); return MK_ERR_INTERNAL; }
+}
+
+mk_status_t mk_session_set_cpu_affinity(
+    mk_session_t * session,
+    const int32_t * cpus,
+    size_t n_cpus,
+    int32_t n_threads
+) {
+    if (!session || !session->impl) { set_error("null session"); return MK_ERR_INVALID_ARG; }
+    try {
+        clear_error();
+        std::vector<int32_t> vec;
+        if (cpus && n_cpus > 0) vec.assign(cpus, cpus + n_cpus);
+        session->impl->set_cpu_affinity(vec, n_threads);
+        return MK_OK;
+    } catch (const std::exception & e) { return translate_exception(e); }
+    catch (...) { set_error("unknown error"); return MK_ERR_INTERNAL; }
 }
 
 mk_status_t mk_session_drain(mk_session_t * session) {

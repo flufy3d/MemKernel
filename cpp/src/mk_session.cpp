@@ -1,4 +1,5 @@
 #include "mk_session.hpp"
+#include "mk_text.hpp"
 
 #include <chrono>
 
@@ -26,18 +27,35 @@ Session::Session(
       ops_cfg_(ops_cfg),
       updater_(llm_, ops_cfg),
       sleeper_(llm_, ops_cfg),
-      last_activity_s_(steady_sec()) {
+      last_activity_s_(steady_sec()),
+      pause_gate_(std::make_shared<GpuPauseGate>()) {
     if (cfg_.model.empty() && llm_) {
         cfg_.model = llm_->config().model;
     }
     if (store_) {
         cur_day_ = store_->cur_day();
         cur_day_atomic_.store(cur_day_);
+        store_->set_pause_gate(pause_gate_);
     }
     worker_ = std::thread(&Session::worker_loop, this);
+    pf_thread_ = std::thread(&Session::prefetch_loop, this);
 }
 
 Session::~Session() {
+    if (pause_gate_) {
+        pause_gate_->shutdown();
+    }
+    {
+        std::lock_guard<std::mutex> lk(pf_mu_);
+        pf_stop_ = true;
+        pf_pending_.reset();
+    }
+    pf_gen_.fetch_add(1, std::memory_order_release);
+    pf_cv_.notify_all();
+    pf_done_cv_.notify_all();
+    if (pf_thread_.joinable()) {
+        pf_thread_.join();
+    }
     {
         std::lock_guard<std::mutex> lk(q_mu_);
         stop_ = true;
@@ -236,24 +254,215 @@ ToolIngestResult Session::exec_ingest_subagent(
     return updater_.tool_ingestor().ingest(*store_, t, cfg_.session_id, prior);
 }
 
-// ================================================================ Public API
+// ================================================================ Public API & Real-Time Prefetch / Pause
+RecallPackage Session::run_recall_fresh(
+    const std::string & q_clean,
+    bool record_hits,
+    int32_t max_items,
+    int32_t token_budget,
+    const std::function<bool()> & abort_check
+) {
+    ReadOptions ro;
+    ro.record_hits = record_hits;
+    ro.max_items = max_items;
+    ro.token_budget = token_budget;
+
+    RecallPackage pkg;
+    pkg.read = store_->read(q_clean, ro, abort_check);
+    pkg.profile = store_->build_profile_sections(cfg_.profile_max_user, cfg_.profile_max_ai);
+    pkg.profile_block = format_profile_block(pkg.profile);
+    pkg.recalled_block = format_recalled_block(pkg.read.hits);
+    pkg.cache_hit = false;
+    return pkg;
+}
+
+void Session::prefetch_loop() {
+    while (true) {
+        PrefetchReq req;
+        uint64_t seq0 = 0;
+        {
+            std::unique_lock<std::mutex> lk(pf_mu_);
+            pf_cv_.wait(lk, [&]() { return pf_stop_ || pf_pending_.has_value(); });
+            if (pf_stop_) break;
+            req = std::move(*pf_pending_);
+            pf_pending_.reset();
+            pf_busy_ = true;
+            pf_inflight_ = req;
+            seq0 = store_ ? store_->mutation_seq() : 0;
+            pf_inflight_seq_ = seq0;
+        }
+
+        const uint64_t my_gen = req.gen;
+        auto abort_check = [this, my_gen]() -> bool {
+            return pf_gen_.load(std::memory_order_acquire) == my_gen;
+        };
+
+        bool ok = false;
+        RecallPackage pkg;
+        try {
+            if (store_ && abort_check()) {
+                pkg = run_recall_fresh(req.query_clean, /*record_hits=*/false, req.max_items, req.token_budget, abort_check);
+                ok = abort_check();
+            }
+        } catch (...) {
+            // Speculative prefetch aborted (superseded or paused-shutdown) or transient error: ignore cleanly.
+            ok = false;
+        }
+
+        {
+            std::lock_guard<std::mutex> lk(pf_mu_);
+            if (ok && store_ && store_->mutation_seq() == seq0 && pf_gen_.load(std::memory_order_acquire) == my_gen) {
+                pf_cache_.valid = true;
+                pf_cache_.query_clean = req.query_clean;
+                pf_cache_.max_items = req.max_items;
+                pf_cache_.token_budget = req.token_budget;
+                pf_cache_.store_seq = seq0;
+                pf_cache_.pkg = std::move(pkg);
+            }
+            pf_busy_ = false;
+        }
+        pf_done_cv_.notify_all();
+    }
+}
+
+void Session::prefetch(
+    const std::string & partial_text,
+    std::optional<int32_t> max_items,
+    std::optional<int32_t> token_budget
+) {
+    if (!store_) return;
+    const std::string q_clean = clean_text(partial_text);
+    if (q_clean.empty()) return;
+    const int32_t cap = max_items.value_or(cfg_.max_recalled_items);
+    const int32_t bud = token_budget.value_or(cfg_.read_token_budget);
+    const uint64_t cur_seq = store_->mutation_seq();
+
+    {
+        std::lock_guard<std::mutex> lk(pf_mu_);
+        if (pf_cache_.valid &&
+            pf_cache_.query_clean == q_clean &&
+            pf_cache_.max_items == cap &&
+            pf_cache_.token_budget == bud &&
+            pf_cache_.store_seq == cur_seq) {
+            return;  // Already cached for exact same query & store state
+        }
+        if (pf_busy_ &&
+            !pf_pending_.has_value() &&
+            pf_inflight_.query_clean == q_clean &&
+            pf_inflight_.max_items == cap &&
+            pf_inflight_.token_budget == bud &&
+            pf_inflight_seq_ == cur_seq) {
+            return;  // Already running for exact same query
+        }
+        const uint64_t g = pf_gen_.fetch_add(1, std::memory_order_acq_rel) + 1;
+        pf_pending_ = PrefetchReq{q_clean, cap, bud, g};
+    }
+    if (pause_gate_) pause_gate_->notify_abort();
+    pf_cv_.notify_one();
+}
+
+void Session::wait_prefetch() {
+    std::unique_lock<std::mutex> lk(pf_mu_);
+    pf_done_cv_.wait(lk, [&]() { return pf_stop_ || (!pf_pending_.has_value() && !pf_busy_); });
+}
+
+void Session::pause() {
+    if (pause_gate_) pause_gate_->pause();
+}
+
+void Session::resume() {
+    if (pause_gate_) pause_gate_->resume();
+}
+
+bool Session::is_paused() const {
+    return pause_gate_ ? pause_gate_->is_paused() : false;
+}
+
+bool Session::set_gpu_priority(int32_t priority_level) {
+    return mk::set_gpu_priority(priority_level);
+}
+
+bool Session::set_cpu_affinity(const std::vector<int32_t> & cpus, int32_t n_threads) {
+    bool ok = true;
+    if (!cpus.empty()) {
+        if (worker_.joinable()) {
+            ok = apply_thread_cpu_affinity(static_cast<std::uintptr_t>(worker_.native_handle()), cpus) && ok;
+        }
+        if (pf_thread_.joinable()) {
+            ok = apply_thread_cpu_affinity(static_cast<std::uintptr_t>(pf_thread_.native_handle()), cpus) && ok;
+        }
+    }
+    if (store_) {
+        ok = store_->set_cpu_affinity(cpus, n_threads) && ok;
+    }
+    return ok;
+}
+
 RecallPackage Session::recall(
     const std::string & query,
     bool record_hits,
     std::optional<int32_t> max_items,
     std::optional<int32_t> token_budget
 ) {
-    ReadOptions ro;
-    ro.record_hits = record_hits;
-    ro.max_items = max_items.value_or(cfg_.max_recalled_items);
-    ro.token_budget = token_budget.value_or(cfg_.read_token_budget);
+    const std::string q_clean = clean_text(query);
+    const int32_t cap = max_items.value_or(cfg_.max_recalled_items);
+    const int32_t bud = token_budget.value_or(cfg_.read_token_budget);
+    const uint64_t cur_seq = store_->mutation_seq();
 
-    RecallPackage pkg;
-    pkg.read = store_->read(query, ro);
-    pkg.profile = store_->build_profile_sections(cfg_.profile_max_user, cfg_.profile_max_ai);
-    pkg.profile_block = format_profile_block(pkg.profile);
-    pkg.recalled_block = format_recalled_block(pkg.read.hits);
-    return pkg;
+    auto try_take_cache = [&](std::unique_lock<std::mutex> & lk) -> std::optional<RecallPackage> {
+        const uint64_t live_seq = store_->mutation_seq();
+        if (pf_cache_.valid &&
+            pf_cache_.query_clean == q_clean &&
+            pf_cache_.max_items == cap &&
+            pf_cache_.token_budget == bud &&
+            pf_cache_.store_seq == live_seq) {
+            RecallPackage hit_pkg = pf_cache_.pkg;
+            hit_pkg.cache_hit = true;
+            lk.unlock();
+            if (record_hits && !hit_pkg.read.hits.empty()) {
+                std::vector<uint16_t> iids;
+                iids.reserve(hit_pkg.read.hits.size());
+                for (const auto & h : hit_pkg.read.hits) {
+                    if (!h.is_history) iids.push_back(h.item_id);
+                }
+                if (!iids.empty()) store_->touch_hits(iids);
+            }
+            return hit_pkg;
+        }
+        return std::nullopt;
+    };
+
+    {
+        std::unique_lock<std::mutex> lk(pf_mu_);
+        if (auto cached = try_take_cache(lk)) {
+            return std::move(*cached);
+        }
+        // If an identical prefetch is already running (or queued next), join it instead of duplicating GPU work!
+        bool matching_inflight =
+            pf_busy_ && !pf_pending_.has_value() &&
+            pf_inflight_.query_clean == q_clean &&
+            pf_inflight_.max_items == cap &&
+            pf_inflight_.token_budget == bud &&
+            pf_inflight_seq_ == cur_seq;
+        bool matching_pending =
+            pf_pending_.has_value() &&
+            pf_pending_->query_clean == q_clean &&
+            pf_pending_->max_items == cap &&
+            pf_pending_->token_budget == bud;
+        if (matching_inflight || matching_pending) {
+            pf_done_cv_.wait(lk, [&]() { return pf_stop_ || (!pf_pending_.has_value() && !pf_busy_); });
+            if (auto cached = try_take_cache(lk)) {
+                return std::move(*cached);
+            }
+        } else if (pf_busy_ || pf_pending_.has_value()) {
+            // Different final query: supersede stale speculative prefetch so it yields GPU at next chunk boundary
+            pf_pending_.reset();
+            pf_gen_.fetch_add(1, std::memory_order_acq_rel);
+            if (pause_gate_) pause_gate_->notify_abort();
+        }
+    }
+
+    return run_recall_fresh(q_clean, record_hits, cap, bud, nullptr);
 }
 
 json Session::build_messages(

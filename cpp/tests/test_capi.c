@@ -177,9 +177,29 @@ int main(void) {
     CHECK(mk_session_create(&cfg, &prov, &lcfg, &ocfg, &scfg, &sess) == MK_OK);
     CHECK(sess != NULL);
     CHECK(mk_session_ingest_turn(sess, "hello from pure C11", "hi there", NULL, 1, false) == MK_OK);
+
+    /* Stage 4: real-time prefetch -> cache-hit recall, miss recall, pause/resume, priority & affinity */
+    CHECK(mk_session_prefetch(sess, "svc-auth port 54321", 8, 256) == MK_OK);
+    CHECK(mk_session_wait_prefetch(sess) == MK_OK);
     mk_read_result_t sres;
-    CHECK(mk_session_recall(sess, "hello", false, 8, 256, &sres) == MK_OK);
+    CHECK(mk_session_recall(sess, "svc-auth port 54321", false, 8, 256, &sres) == MK_OK);
+    CHECK(sres.cache_hit == true);
     mk_read_result_free(&sres);
+
+    CHECK(mk_session_recall(sess, "different final query", false, 8, 256, &sres) == MK_OK);
+    CHECK(sres.cache_hit == false);
+    mk_read_result_free(&sres);
+
+    CHECK(mk_session_pause(sess) == MK_OK);
+    CHECK(mk_session_is_paused(sess) == true);
+    CHECK(mk_session_resume(sess) == MK_OK);
+    CHECK(mk_session_is_paused(sess) == false);
+
+    CHECK(mk_session_set_gpu_priority(sess, MK_GPU_PRIO_LOW) == MK_OK);
+    CHECK(mk_session_set_gpu_priority(sess, MK_GPU_PRIO_NORMAL) == MK_OK);
+    const int32_t cpus[] = { 0, 1 };
+    CHECK(mk_session_set_cpu_affinity(sess, cpus, 2, 2) == MK_OK);
+
     CHECK(mk_session_drain(sess) == MK_OK);
     CHECK(mk_session_pending_queue(sess) == 0);
     char shash[65];

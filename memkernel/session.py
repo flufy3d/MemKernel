@@ -8,10 +8,11 @@ Design invariants:
 from __future__ import annotations
 
 import json
+import queue
 import threading
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Optional, Sequence
+from typing import Any, Callable, Iterator, Optional, Sequence
 
 import numpy as np
 
@@ -477,6 +478,69 @@ class MemKernelSession:
             return {"fact_ids": [1], "chunk_ids": [], "fabricated_rejected": 0}
         return {"fact_ids": [], "chunk_ids": [], "fabricated_rejected": 0}
 
+    # ---------------------------------------------------------------- Real-time voice / GPU scheduling API (Stage 4)
+    def prefetch(
+        self,
+        partial_text: str,
+        *,
+        max_items: Optional[int] = None,
+        token_budget: Optional[int] = None,
+    ) -> None:
+        """Speculatively prefetch recall results while user is still speaking (non-blocking, latest-wins)."""
+        if self._native_sess is not None:
+            cap = self.cfg.max_recalled_items if max_items is None else int(max_items)
+            bud = self.cfg.read_token_budget if token_budget is None else int(token_budget)
+            self._native_sess.prefetch(str(partial_text or ""), cap, bud)
+
+    def wait_prefetch(self) -> None:
+        """Wait until any pending/in-flight speculative prefetch finishes."""
+        if self._native_sess is not None:
+            self._native_sess.wait_prefetch()
+
+    def recall(
+        self,
+        query: str,
+        *,
+        record_hits: bool = True,
+        max_items: Optional[int] = None,
+        token_budget: Optional[int] = None,
+    ) -> dict[str, Any]:
+        """Real-time recall: returns cached prefetch immediately on exact match, else recalls fresh."""
+        recs, trace = self._retrieve(query, record_hits=record_hits, max_items=max_items, token_budget=token_budget)
+        return {
+            "hits": recs,
+            "profile_block": self._format_profile_block(),
+            "recalled_block": self._format_recalled_block(recs),
+            "cache_hit": bool(trace.get("cache_hit", False)),
+            "trace": trace,
+        }
+
+    def pause(self) -> None:
+        """Pause GPU/rerank work so host immediately reclaims the GPU at the next <= 8-doc chunk boundary."""
+        if self._native_sess is not None:
+            self._native_sess.pause()
+
+    def resume(self) -> None:
+        """Resume paused GPU/rerank work."""
+        if self._native_sess is not None:
+            self._native_sess.resume()
+
+    @property
+    def is_paused(self) -> bool:
+        return bool(self._native_sess.is_paused) if self._native_sess is not None else False
+
+    def set_gpu_priority(self, priority: int) -> bool:
+        """Set CUDA stream priority (-1 = low/background, 0 = normal, +1 = high)."""
+        if self._native_sess is not None:
+            return bool(self._native_sess.set_gpu_priority(int(priority)))
+        return bool(_N.set_gpu_priority(int(priority)))
+
+    def set_cpu_affinity(self, cpus: Sequence[int], *, n_threads: int = 0) -> bool:
+        """Pin background worker, prefetch, and llama.cpp CPU inference threads to specific CPU cores."""
+        if self._native_sess is not None:
+            return bool(self._native_sess.set_cpu_affinity([int(c) for c in cpus], int(n_threads)))
+        return False
+
     # ---------------------------------------------------------------- Non-blocking retrieval & reply
     def _retrieve(
         self,
@@ -486,34 +550,112 @@ class MemKernelSession:
         max_items: Optional[int] = None,
         token_budget: Optional[int] = None,
     ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-        if self.cfg.arm == "memkernel" and self.store is not None:
+        if self.cfg.arm == "memkernel" and self._native_sess is not None and self.store is not None:
             cap_items = self.cfg.max_recalled_items if max_items is None else int(max_items)
             tok_bud = self.cfg.read_token_budget if token_budget is None else int(token_budget)
-            hits, trace = self.store.read(
-                query,
-                record_hits=record_hits,
-                max_items=cap_items,
-                token_budget=tok_bud,
-                return_trace=True,
-            )
-            raw_items = self.store.items
+            pkg = self._native_sess.recall(str(query or ""), bool(record_hits), cap_items, tok_bud)
+            rr = pkg.read
             recs = [
                 {
-                    "item_id": h.item_id, "text": h.text, "src": h.src.name,
-                    "owner": h.owner.name.lower(), "tier": h.tier.name.lower(),
-                    "day": h.day, "created": int(raw_items["created"][h.item_id]),
-                    "n_tokens": h.n_tokens, "rerank_score": h.rerank_score,
-                    "is_history": h.is_history, "superseded_day": h.superseded_day,
+                    "item_id": int(h.item_id), "text": h.text, "src": S.ItemSrc(int(h.src)).name,
+                    "owner": S.ItemOwner(int(h.owner)).name.lower(), "tier": S.ItemTier(int(h.tier)).name.lower(),
+                    "day": int(h.day), "created": int(h.created),
+                    "n_tokens": int(h.n_tokens), "rerank_score": float(h.rerank_score),
+                    "is_history": bool(h.is_history), "superseded_day": int(h.superseded_day),
                 }
-                for h in hits
+                for h in rr.hits
             ]
+            trace = {
+                "query": rr.query_clean,
+                "n_candidates": len(rr.candidates),
+                "n_kept": len(rr.hits),
+                "used_tokens": int(rr.used_tokens),
+                "tau_rel": float(rr.tau_rel),
+                "use_reranker": bool(rr.use_reranker),
+                "use_one_hop": bool(rr.use_one_hop),
+                "cache_hit": bool(pkg.cache_hit),
+                "candidates": [
+                    {
+                        "item_id": int(h.item_id), "src": S.ItemSrc(int(h.src)).name,
+                        "tier": S.ItemTier(int(h.tier)).name.lower(), "day": int(h.day),
+                        "dense": float(h.dense_score), "sparse": float(h.sparse_score),
+                        "hop": float(h.hop_score), "coarse": float(h.coarse_score),
+                        "rerank": float(h.rerank_score), "is_history": bool(h.is_history),
+                        "text": h.text[:140],
+                    }
+                    for h in rr.candidates[:12]
+                ],
+            }
             return recs, trace
         if self.cfg.arm == "lru_rag" and self.lru is not None:
             k = self.cfg.lru_top_k if max_items is None else int(max_items)
             bud = self.cfg.lru_token_budget if token_budget is None else int(token_budget)
             recs = self.lru.read(query, top_k=k, token_budget=bud, record_hits=record_hits)
-            return recs, {"arm": "lru_rag", "n_kept": len(recs), "used_bytes": self.lru.used_bytes}
-        return [], {"arm": self.cfg.arm, "n_kept": 0}
+            return recs, {"arm": "lru_rag", "n_kept": len(recs), "used_bytes": self.lru.used_bytes, "cache_hit": False}
+        return [], {"arm": self.cfg.arm, "n_kept": 0, "cache_hit": False}
+
+    def chat_stream(
+        self,
+        user: str,
+        *,
+        tool: str = "",
+        day: Optional[int] = None,
+        model: Optional[str] = None,
+        temperature: Optional[float] = None,
+        max_tokens: Optional[int] = None,
+        record_hits: bool = True,
+        tag: str = "chat",
+    ) -> Iterator[str]:
+        """Streaming convenience generator: recall -> yield reply tokens -> non-blocking ingest_turn."""
+        if day is not None and int(day) > self.cur_day:
+            self.end_day(int(day))
+        recs, _ = self._retrieve(user, record_hits=record_hits)
+        msgs = self._build_messages(user, tool=tool, recalled_hits=recs, include_window=True)
+        q: queue.Queue[Optional[str]] = queue.Queue()
+        err: list[BaseException] = []
+        reply_holder: list[str] = []
+
+        def _worker() -> None:
+            try:
+                if hasattr(self.llm, "chat_stream"):
+                    resp = self.llm.chat_stream(
+                        msgs,
+                        on_delta=lambda d: q.put(d),
+                        model=model or self.cfg.model,
+                        max_tokens=int(self.cfg.reply_max_tokens if max_tokens is None else max_tokens),
+                        temperature=float(self.cfg.reply_temperature if temperature is None else temperature),
+                        session_id=self.session_id,
+                        tag=tag,
+                    )
+                    reply_holder.append(resp.content)
+                else:
+                    resp = self.llm.chat(
+                        msgs,
+                        model=model or self.cfg.model,
+                        max_tokens=int(self.cfg.reply_max_tokens if max_tokens is None else max_tokens),
+                        temperature=float(self.cfg.reply_temperature if temperature is None else temperature),
+                        session_id=self.session_id,
+                        tag=tag,
+                    )
+                    reply_holder.append(resp.content)
+                    if resp.content:
+                        q.put(resp.content)
+            except BaseException as exc:
+                err.append(exc)
+            finally:
+                q.put(None)
+
+        th = threading.Thread(target=_worker, daemon=True)
+        th.start()
+        while True:
+            chunk = q.get()
+            if chunk is None:
+                break
+            yield chunk
+        th.join()
+        if err:
+            raise err[0]
+        self.ingest_turn(user, assistant=(reply_holder[0] if reply_holder else ""), tool=tool)
 
     def chat(
         self,

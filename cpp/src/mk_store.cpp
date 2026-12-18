@@ -193,34 +193,81 @@ std::string ModelProvider::detokenize(const std::vector<int32_t> & ids) const {
     throw std::runtime_error("ModelProvider: no detokenizer callback or LlamaEmbedder configured");
 }
 
-std::vector<float> ModelProvider::embed_docs(const std::vector<std::string> & texts, int32_t dim) const {
+std::vector<float> ModelProvider::embed_docs(
+    const std::vector<std::string> & texts,
+    int32_t dim,
+    const std::function<bool()> & abort_check
+) const {
     if (texts.empty()) return {};
-    if (embed_cb) return embed_cb(texts, false, dim);
-    if (auto * emb = embedder()) return emb->embed_docs(texts, dim);
+    if (embed_cb) {
+        if (pause_gate) {
+            if (!pause_gate->enter(abort_check)) throw std::runtime_error("MemKernel: aborted by pause_check");
+            struct Leave { GpuPauseGate * g; ~Leave() { g->leave(); } } lv{pause_gate.get()};
+            return embed_cb(texts, false, dim);
+        }
+        return embed_cb(texts, false, dim);
+    }
+    if (auto * emb = embedder()) return emb->embed_docs(texts, dim, pause_gate.get(), abort_check);
     throw std::runtime_error("ModelProvider: no embed callback or LlamaEmbedder configured");
 }
 
-std::vector<float> ModelProvider::embed_query(const std::string & text, int32_t dim) const {
-    if (embed_cb) return embed_cb({text}, true, dim);
-    if (auto * emb = embedder()) return emb->embed_query(text, dim);
+std::vector<float> ModelProvider::embed_query(
+    const std::string & text,
+    int32_t dim,
+    const std::function<bool()> & abort_check
+) const {
+    if (embed_cb) {
+        if (pause_gate) {
+            if (!pause_gate->enter(abort_check)) throw std::runtime_error("MemKernel: aborted by pause_check");
+            struct Leave { GpuPauseGate * g; ~Leave() { g->leave(); } } lv{pause_gate.get()};
+            return embed_cb({text}, true, dim);
+        }
+        return embed_cb({text}, true, dim);
+    }
+    if (auto * emb = embedder()) return emb->embed_query(text, dim, pause_gate.get(), abort_check);
     throw std::runtime_error("ModelProvider: no embed callback or LlamaEmbedder configured");
 }
 
 std::vector<float> ModelProvider::embed_names(const std::vector<std::string> & names) const {
     if (names.empty()) return {};
-    if (embed_cb) return embed_cb(names, false, entity_embed_dim);
-    if (auto * emb = embedder()) return emb->embed_full(names, false);
+    if (embed_cb) {
+        if (pause_gate) {
+            if (!pause_gate->enter(nullptr)) throw std::runtime_error("MemKernel: aborted by pause_check");
+            struct Leave { GpuPauseGate * g; ~Leave() { g->leave(); } } lv{pause_gate.get()};
+            return embed_cb(names, false, entity_embed_dim);
+        }
+        return embed_cb(names, false, entity_embed_dim);
+    }
+    if (auto * emb = embedder()) return emb->embed_full(names, false, pause_gate.get(), nullptr);
     throw std::runtime_error("ModelProvider: no embed callback or LlamaEmbedder configured");
 }
 
 std::vector<float> ModelProvider::rerank(
     const std::string & query,
     const std::vector<std::string> & docs,
-    const std::string & instruction
+    const std::string & instruction,
+    const std::function<bool()> & abort_check
 ) const {
     if (docs.empty()) return {};
-    if (rerank_cb) return rerank_cb(query, docs, instruction);
-    if (auto * rr = reranker()) return rr->score(query, docs, instruction, pause_check);
+    LlamaReranker::PauseCheckFn combined = pause_check;
+    if (abort_check) {
+        if (combined) {
+            auto prev = combined;
+            combined = [prev, abort_check]() { return prev() && abort_check(); };
+        } else {
+            combined = abort_check;
+        }
+    }
+    if (rerank_cb) {
+        if (pause_gate) {
+            if (!pause_gate->enter(combined)) throw std::runtime_error("MemKernel: aborted by pause_check");
+            struct Leave { GpuPauseGate * g; ~Leave() { g->leave(); } } lv{pause_gate.get()};
+            return rerank_cb(query, docs, instruction);
+        }
+        if (combined && !combined()) throw std::runtime_error("MemKernel: aborted by pause_check");
+        return rerank_cb(query, docs, instruction);
+    }
+    if (auto * rr = reranker()) return rr->score(query, docs, instruction, combined, pause_gate.get());
     throw std::runtime_error("ModelProvider: no rerank callback or LlamaReranker configured");
 }
 
@@ -545,6 +592,7 @@ void Store::commit_tx() {
 void Store::rollback_tx() {
     if (!is_tx_owner_unlocked() || tx_stack_.empty()) return;
     restore_bytes_unlocked(tx_stack_.back());
+    mutation_seq_.fetch_add(1, std::memory_order_release);
     tx_stack_.pop_back();
     tx_staged_bytes_ = 0;
     {
@@ -1110,6 +1158,7 @@ bool Store::delete_item_unlocked(uint16_t item_id) {
     }
     items_[item_id] = empty_item();
     gc_orphan_entities_unlocked();
+    mutation_seq_.fetch_add(1, std::memory_order_release);
     return true;
 }
 
@@ -1240,10 +1289,12 @@ void Store::advance_day(std::optional<int32_t> day) {
     WriteGuard lk(*this);
     cur_day_ = day.has_value() ? std::max(cur_day_, *day) : (cur_day_ + 1);
     tick_ = 0;
+    mutation_seq_.fetch_add(1, std::memory_order_release);
 }
 
 uint32_t Store::next_ts_unlocked() {
     tick_ = (tick_ + 1u) & kTickMask;
+    mutation_seq_.fetch_add(1, std::memory_order_release);
     return pack_ts(cur_day_, tick_);
 }
 
@@ -1633,7 +1684,11 @@ void Store::clear_dirty_flags() {
 }
 
 // ================================================================ Read Path (exact bit-for-bit parity with store.py)
-ReadResult Store::read(const std::string & query, const ReadOptions & opts) {
+ReadResult Store::read(
+    const std::string & query,
+    const ReadOptions & opts,
+    const std::function<bool()> & abort_check
+) {
     {
         std::lock_guard<std::mutex> cl(cnt_mu_);
         counters_["reads"] += 1;
@@ -1660,7 +1715,7 @@ ReadResult Store::read(const std::string & query, const ReadOptions & opts) {
     // Run query embedding OUTSIDE store lock so concurrent reads/writes never block during GPU inference
     std::vector<float> qv;
     if (has_valid_idx && !q_clean.empty()) {
-        qv = provider_.embed_query(q_clean, layout_.dim);
+        qv = provider_.embed_query(q_clean, layout_.dim, abort_check);
     }
 
     const bool do_hop = opts.use_one_hop.value_or(cfg_.use_one_hop);
@@ -1981,7 +2036,7 @@ ReadResult Store::read(const std::string & query, const ReadOptions & opts) {
     // Phase 2: 0-decode recognition gate (outside store lock!)
     std::vector<double> rr_raw(cand_snaps.size(), 0.0);
     if (do_rr && !cand_snaps.empty()) {
-        std::vector<float> scores = provider_.rerank(q_clean, rr_docs, kRerankDefaultInstruction);
+        std::vector<float> scores = provider_.rerank(q_clean, rr_docs, kRerankDefaultInstruction, abort_check);
         if (scores.size() != cand_snaps.size()) {
             throw StoreError("reranker returned wrong number of scores");
         }
@@ -2043,16 +2098,7 @@ ReadResult Store::read(const std::string & query, const ReadOptions & opts) {
     }
 
     if (!hit_ids_to_record.empty()) {
-        WriteGuard lk(*this);
-        const uint32_t ts = pack_ts(cur_day_, tick_);
-        for (uint16_t iid : hit_ids_to_record) {
-            if (iid < static_cast<uint16_t>(layout_.M) &&
-                items_[iid].status == static_cast<uint8_t>(ItemStatus::ACTIVE) &&
-                !is_history_item_unlocked(iid)) {
-                if (items_[iid].useful_hits < 65535u) items_[iid].useful_hits += 1;
-                items_[iid].last_hit = ts;
-            }
-        }
+        touch_hits(hit_ids_to_record);
     }
 
     if (kept.empty()) {
@@ -2070,6 +2116,36 @@ ReadResult Store::read(const std::string & query, const ReadOptions & opts) {
     res.use_reranker = do_rr;
     res.use_one_hop = do_hop;
     return res;
+}
+
+void Store::touch_hits(const std::vector<uint16_t> & item_ids) {
+    if (item_ids.empty()) return;
+    WriteGuard lk(*this);
+    const uint32_t ts = pack_ts(cur_day_, tick_);
+    for (uint16_t iid : item_ids) {
+        if (iid < static_cast<uint16_t>(layout_.M) &&
+            items_[iid].status == static_cast<uint8_t>(ItemStatus::ACTIVE) &&
+            !is_history_item_unlocked(iid)) {
+            if (items_[iid].useful_hits < 65535u) items_[iid].useful_hits += 1;
+            items_[iid].last_hit = ts;
+        }
+    }
+}
+
+void Store::set_pause_gate(std::shared_ptr<GpuPauseGate> gate) {
+    WriteGuard lk(*this);
+    provider_.pause_gate = std::move(gate);
+}
+
+bool Store::set_cpu_affinity(const std::vector<int32_t> & cpus, int32_t n_threads) {
+    bool ok = true;
+    if (auto * emb = provider_.embedder()) {
+        ok = emb->set_cpu_affinity(cpus, n_threads) && ok;
+    }
+    if (auto * rr = provider_.reranker()) {
+        ok = rr->set_cpu_affinity(cpus, n_threads) && ok;
+    }
+    return ok;
 }
 
 // ================================================================ 3-section <profile>
@@ -2246,6 +2322,7 @@ void Store::load(const std::string & npz_path) {
     }
     ent_emb_cache_.clear();
     verify_invariants_unlocked();
+    mutation_seq_.fetch_add(1, std::memory_order_release);
 }
 
 }  // namespace mk

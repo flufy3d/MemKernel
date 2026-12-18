@@ -1,8 +1,10 @@
 #pragma once
 
 #include <atomic>
+#include <condition_variable>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -11,6 +13,7 @@ struct llama_model;
 struct llama_context;
 struct llama_vocab;
 struct llama_batch_ext;
+struct ggml_threadpool;
 
 namespace mk {
 
@@ -43,6 +46,36 @@ struct GpuMemInfo {
 };
 
 GpuMemInfo query_gpu_mem_info();
+
+// Cooperative GPU pause/yield gate shared across embedder, reranker, and background threads.
+// Host calls pause() to immediately stop new GPU chunk submissions and wait for the current
+// in-flight chunk (<= 8 rerank docs) to finish and yield the GPU; resume() wakes waiters.
+class GpuPauseGate {
+public:
+    bool enter(const std::function<bool()> & abort_check = nullptr);
+    void leave();
+    void pause();
+    void resume();
+    void notify_abort();
+    void shutdown();
+    bool is_paused() const;
+    int32_t active_chunks() const;
+
+private:
+    mutable std::mutex mu_;
+    std::condition_variable cv_;
+    std::condition_variable ack_cv_;
+    bool paused_ = false;
+    bool shutdown_ = false;
+    int32_t active_ = 0;
+};
+
+// CUDA stream priority control (-1 = low/background, 0 = normal, +1 = high). No-op on CPU-only builds.
+bool set_gpu_priority(int32_t priority_level);
+int32_t get_gpu_priority();
+
+// Pin a POSIX thread (Linux pthread_t) to a set of CPU core indices (no-op if empty or unsupported).
+bool apply_thread_cpu_affinity(std::uintptr_t native_thread_handle, const std::vector<int32_t> & cpus);
 
 // L2 normalize in-place (returns L2 norm before normalization).
 float l2_normalize_inplace(float * v, int32_t dim);
@@ -100,16 +133,33 @@ public:
     double load_ms() const { return load_ms_; }
 
     // Returns row-major float32 [texts.size() * full_dim_], L2-normalized.
-    std::vector<float> embed_full(const std::vector<std::string> & texts, bool is_query);
+    std::vector<float> embed_full(
+        const std::vector<std::string> & texts,
+        bool is_query,
+        GpuPauseGate * gate = nullptr,
+        const std::function<bool()> & abort_check = nullptr
+    );
     // Returns row-major float32 [texts.size() * dim], truncated & L2-renormalized.
-    std::vector<float> embed_docs(const std::vector<std::string> & texts, int32_t dim = kEmbedDefaultDim);
+    std::vector<float> embed_docs(
+        const std::vector<std::string> & texts,
+        int32_t dim = kEmbedDefaultDim,
+        GpuPauseGate * gate = nullptr,
+        const std::function<bool()> & abort_check = nullptr
+    );
     // Returns float32 [dim], truncated & L2-renormalized.
-    std::vector<float> embed_query(const std::string & text, int32_t dim = kEmbedDefaultDim);
+    std::vector<float> embed_query(
+        const std::string & text,
+        int32_t dim = kEmbedDefaultDim,
+        GpuPauseGate * gate = nullptr,
+        const std::function<bool()> & abort_check = nullptr
+    );
 
     void set_threads(int32_t n_threads, int32_t n_threads_batch);
+    bool set_cpu_affinity(const std::vector<int32_t> & cpus, int32_t n_threads = 0);
 
 private:
     void init_context(const LlamaBackendConfig & cfg);
+    void clear_threadpool_locked();
     std::vector<int32_t> tokenize_for_embed(const std::string & text) const;
 
     LlamaBackendConfig cfg_;
@@ -117,6 +167,7 @@ private:
     bool own_model_ = false;
     llama_context * ctx_ = nullptr;
     llama_batch_ext * batch_ = nullptr;
+    ggml_threadpool * threadpool_ = nullptr;
     int32_t full_dim_ = kEmbedFullDim;
     int32_t eos_id_ = 151643;
     double load_ms_ = 0.0;
@@ -145,24 +196,29 @@ public:
         const std::string & query,
         const std::vector<std::string> & docs,
         const std::string & instruction = kRerankDefaultInstruction,
-        const PauseCheckFn & pause_check = nullptr
+        const PauseCheckFn & pause_check = nullptr,
+        GpuPauseGate * gate = nullptr
     );
 
     void set_threads(int32_t n_threads, int32_t n_threads_batch);
+    bool set_cpu_affinity(const std::vector<int32_t> & cpus, int32_t n_threads = 0);
 
 private:
     void init_context(const LlamaBackendConfig & cfg);
+    void clear_threadpool_locked();
     std::vector<int32_t> tokenize_raw(const std::string & text, bool parse_special) const;
     std::vector<float> score_shared_prefix(
         const std::vector<int32_t> & prefix_tokens,
         const std::vector<std::vector<int32_t>> & tails,
-        const PauseCheckFn & pause_check
+        const PauseCheckFn & pause_check,
+        GpuPauseGate * gate
     );
     std::vector<float> score_full_fallback(
         const std::string & query,
         const std::vector<std::string> & docs,
         const std::string & instruction,
-        const PauseCheckFn & pause_check
+        const PauseCheckFn & pause_check,
+        GpuPauseGate * gate
     );
 
     LlamaBackendConfig cfg_;
@@ -170,6 +226,7 @@ private:
     bool own_model_ = false;
     llama_context * ctx_ = nullptr;
     llama_batch_ext * batch_ = nullptr;
+    ggml_threadpool * threadpool_ = nullptr;
     std::vector<int32_t> prefix_ids_;
     std::vector<int32_t> suffix_ids_;
     int32_t chunk_size_ = 8;

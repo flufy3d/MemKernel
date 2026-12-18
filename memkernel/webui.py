@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import copy
+from dataclasses import replace
 import json
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -129,7 +130,7 @@ class WebUIApp:
                 self.mk_sess.cfg.window_k = wk
                 self.nomem_sess.cfg.window_k = wk
             if max_recalled_items is not None:
-                mr = max(1, min(32, int(max_recalled_items)))
+                mr = max(1, min(int(self.config.store.k_cand), int(max_recalled_items)))
                 self.config.session.max_recalled_items = mr
                 self.mk_sess.cfg.max_recalled_items = mr
             if profile_max_user is not None:
@@ -150,12 +151,11 @@ class WebUIApp:
             if capacity_kb is not None:
                 kb = int(capacity_kb)
                 if kb != self.config.store.capacity_kb:
-                    self.config.store = StoreConfig(
+                    self.config.store = replace(
+                        self.config.store,
                         capacity_kb=kb,
-                        m_dense=16 if kb <= 48 else (20 if kb <= 256 else 24),
-                        k_cand=16 if kb <= 48 else (20 if kb <= 256 else 24),
-                        tau_rel=self.config.store.tau_rel,
-                        read_token_budget=self.config.store.read_token_budget,
+                        capacity_bytes=None,
+                        tx_bytes=None,
                     )
                     rebuild_store = True
             if rebuild_store:

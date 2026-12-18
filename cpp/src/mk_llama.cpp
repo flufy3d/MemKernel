@@ -1,6 +1,7 @@
 #include "mk_llama.hpp"
 
 #include "ggml-backend.h"
+#include "ggml-cpu.h"
 #include "llama.h"
 
 #include <algorithm>
@@ -10,6 +11,12 @@
 #include <cstring>
 #include <stdexcept>
 #include <thread>
+
+#ifdef __linux__
+#  include <dlfcn.h>
+#  include <pthread.h>
+#  include <sched.h>
+#endif
 
 namespace mk {
 
@@ -88,6 +95,184 @@ GpuMemInfo query_gpu_mem_info() {
     info.total_mb = static_cast<double>(total_b) / (1024.0 * 1024.0);
     info.used_mb = static_cast<double>(total_b - free_b) / (1024.0 * 1024.0);
     return info;
+}
+
+// ================================================================ GpuPauseGate
+bool GpuPauseGate::enter(const std::function<bool()> & abort_check) {
+    std::unique_lock<std::mutex> lk(mu_);
+    cv_.wait(lk, [&]() {
+        if (shutdown_) return true;
+        if (abort_check && !abort_check()) return true;
+        return !paused_;
+    });
+    if (shutdown_ || (abort_check && !abort_check())) {
+        return false;
+    }
+    active_ += 1;
+    return true;
+}
+
+void GpuPauseGate::leave() {
+    std::lock_guard<std::mutex> lk(mu_);
+    if (active_ > 0) active_ -= 1;
+    if (active_ == 0 && paused_) {
+        ack_cv_.notify_all();
+    }
+}
+
+void GpuPauseGate::pause() {
+    std::unique_lock<std::mutex> lk(mu_);
+    if (shutdown_) return;
+    paused_ = true;
+    ack_cv_.wait(lk, [&]() { return shutdown_ || active_ == 0; });
+}
+
+void GpuPauseGate::resume() {
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        paused_ = false;
+    }
+    cv_.notify_all();
+}
+
+void GpuPauseGate::notify_abort() {
+    cv_.notify_all();
+}
+
+void GpuPauseGate::shutdown() {
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        shutdown_ = true;
+        paused_ = false;
+    }
+    cv_.notify_all();
+    ack_cv_.notify_all();
+}
+
+bool GpuPauseGate::is_paused() const {
+    std::lock_guard<std::mutex> lk(mu_);
+    return paused_;
+}
+
+int32_t GpuPauseGate::active_chunks() const {
+    std::lock_guard<std::mutex> lk(mu_);
+    return active_;
+}
+
+namespace {
+
+struct ScopedGpuChunk {
+    GpuPauseGate * gate = nullptr;
+    bool entered = false;
+
+    ScopedGpuChunk(GpuPauseGate * g, const std::function<bool()> & abort_check) : gate(g) {
+        if (gate) {
+            if (!gate->enter(abort_check)) {
+                throw std::runtime_error("MemKernel: aborted by pause_check");
+            }
+            entered = true;
+        } else if (abort_check && !abort_check()) {
+            throw std::runtime_error("MemKernel: aborted by pause_check");
+        }
+    }
+    ~ScopedGpuChunk() {
+        if (entered && gate) {
+            gate->leave();
+        }
+    }
+    ScopedGpuChunk(const ScopedGpuChunk &) = delete;
+    ScopedGpuChunk & operator=(const ScopedGpuChunk &) = delete;
+};
+
+std::atomic<int32_t> g_gpu_priority_level{0};
+
+using CudaSetPrioFn = void (*)(int);
+using CudaGetPrioFn = int (*)(void);
+using TpNewFn = struct ggml_threadpool * (*)(struct ggml_threadpool_params *);
+using TpFreeFn = void (*)(struct ggml_threadpool *);
+
+void * resolve_sym_optional(const char * lib_name, const char * sym_name) {
+#ifdef __linux__
+    void * sym = dlsym(RTLD_DEFAULT, sym_name);
+    if (sym) return sym;
+    if (lib_name) {
+        void * h = dlopen(lib_name, RTLD_LAZY | RTLD_NOLOAD);
+        if (!h) h = dlopen(lib_name, RTLD_LAZY | RTLD_LOCAL);
+        if (h) return dlsym(h, sym_name);
+    }
+#else
+    (void)lib_name;
+    (void)sym_name;
+#endif
+    return nullptr;
+}
+
+struct ggml_threadpool * create_pinned_threadpool(const std::vector<int32_t> & cpus, int32_t n_threads) {
+    auto fn_new = reinterpret_cast<TpNewFn>(resolve_sym_optional("libggml-cpu.so", "ggml_threadpool_new"));
+    if (!fn_new) return nullptr;
+    int32_t nt = n_threads > 0 ? n_threads : (!cpus.empty() ? static_cast<int32_t>(cpus.size()) : resolve_threads(0));
+    struct ggml_threadpool_params params = ggml_threadpool_params_default(nt);
+    if (!cpus.empty()) {
+        std::memset(params.cpumask, 0, sizeof(params.cpumask));
+        bool any = false;
+        for (int32_t c : cpus) {
+            if (c >= 0 && c < GGML_MAX_N_THREADS) {
+                params.cpumask[c] = true;
+                any = true;
+            }
+        }
+        if (any) {
+            params.strict_cpu = true;
+        }
+    }
+    return fn_new(&params);
+}
+
+void destroy_pinned_threadpool(struct ggml_threadpool * tp) {
+    if (!tp) return;
+    auto fn_free = reinterpret_cast<TpFreeFn>(resolve_sym_optional("libggml-cpu.so", "ggml_threadpool_free"));
+    if (fn_free) fn_free(tp);
+}
+
+}  // namespace
+
+bool set_gpu_priority(int32_t priority_level) {
+    ensure_llama_backend_init();
+    int32_t clamped = (priority_level < 0) ? -1 : ((priority_level > 0) ? 1 : 0);
+    g_gpu_priority_level.store(clamped, std::memory_order_relaxed);
+    auto fn = reinterpret_cast<CudaSetPrioFn>(resolve_sym_optional("libggml-cuda.so", "ggml_backend_cuda_set_stream_priority"));
+    if (fn) {
+        fn(clamped);
+        return true;
+    }
+    return false;
+}
+
+int32_t get_gpu_priority() {
+    auto fn = reinterpret_cast<CudaGetPrioFn>(resolve_sym_optional("libggml-cuda.so", "ggml_backend_cuda_get_stream_priority"));
+    if (fn) return fn();
+    return g_gpu_priority_level.load(std::memory_order_relaxed);
+}
+
+bool apply_thread_cpu_affinity(std::uintptr_t native_thread_handle, const std::vector<int32_t> & cpus) {
+#ifdef __linux__
+    if (cpus.empty() || native_thread_handle == 0) return false;
+    cpu_set_t set;
+    CPU_ZERO(&set);
+    bool any = false;
+    for (int32_t c : cpus) {
+        if (c >= 0 && c < CPU_SETSIZE) {
+            CPU_SET(static_cast<size_t>(c), &set);
+            any = true;
+        }
+    }
+    if (!any) return false;
+    return pthread_setaffinity_np(static_cast<pthread_t>(native_thread_handle), sizeof(cpu_set_t), &set) == 0;
+#else
+    (void)native_thread_handle;
+    (void)cpus;
+    return false;
+#endif
 }
 
 float l2_normalize_inplace(float * v, int32_t dim) {
@@ -307,7 +492,16 @@ void LlamaEmbedder::init_context(const LlamaBackendConfig & cfg) {
     }
 }
 
+void LlamaEmbedder::clear_threadpool_locked() {
+    if (threadpool_) {
+        if (ctx_) llama_detach_threadpool(ctx_);
+        destroy_pinned_threadpool(threadpool_);
+        threadpool_ = nullptr;
+    }
+}
+
 LlamaEmbedder::~LlamaEmbedder() {
+    clear_threadpool_locked();
     if (batch_) llama_batch_ext_free(batch_);
     if (ctx_) llama_free(ctx_);
     if (own_model_ && model_) llama_model_free(model_);
@@ -320,6 +514,19 @@ const llama_vocab * LlamaEmbedder::vocab() const {
 void LlamaEmbedder::set_threads(int32_t n_threads, int32_t n_threads_batch) {
     std::lock_guard<std::mutex> lk(mu_);
     llama_set_n_threads(ctx_, resolve_threads(n_threads), resolve_threads(n_threads_batch));
+}
+
+bool LlamaEmbedder::set_cpu_affinity(const std::vector<int32_t> & cpus, int32_t n_threads) {
+    std::lock_guard<std::mutex> lk(mu_);
+    if (n_threads > 0) {
+        llama_set_n_threads(ctx_, n_threads, n_threads);
+    }
+    clear_threadpool_locked();
+    if (cpus.empty()) return true;
+    threadpool_ = create_pinned_threadpool(cpus, n_threads);
+    if (!threadpool_) return false;
+    llama_attach_threadpool(ctx_, threadpool_, threadpool_);
+    return true;
 }
 
 std::vector<int32_t> LlamaEmbedder::tokenize_for_embed(const std::string & text) const {
@@ -353,7 +560,12 @@ std::vector<int32_t> LlamaEmbedder::tokenize_for_embed(const std::string & text)
     return toks;
 }
 
-std::vector<float> LlamaEmbedder::embed_full(const std::vector<std::string> & texts, bool is_query) {
+std::vector<float> LlamaEmbedder::embed_full(
+    const std::vector<std::string> & texts,
+    bool is_query,
+    GpuPauseGate * gate,
+    const std::function<bool()> & abort_check
+) {
     if (texts.empty()) return {};
     std::lock_guard<std::mutex> lk(mu_);
 
@@ -376,6 +588,7 @@ std::vector<float> LlamaEmbedder::embed_full(const std::vector<std::string> & te
     size_t idx = 0;
     const llama_token pad_tok = (eos_id_ >= 0) ? eos_id_ : 0;
     while (idx < seqs.size()) {
+        ScopedGpuChunk chunk_guard(gate, abort_check);
         llama_memory_clear(mem, false);
         llama_batch_ext_clear(batch_);
 
@@ -440,9 +653,14 @@ std::vector<float> LlamaEmbedder::embed_full(const std::vector<std::string> & te
     return out;
 }
 
-std::vector<float> LlamaEmbedder::embed_docs(const std::vector<std::string> & texts, int32_t dim) {
+std::vector<float> LlamaEmbedder::embed_docs(
+    const std::vector<std::string> & texts,
+    int32_t dim,
+    GpuPauseGate * gate,
+    const std::function<bool()> & abort_check
+) {
     if (texts.empty()) return {};
-    auto full = embed_full(texts, /*is_query=*/false);
+    auto full = embed_full(texts, /*is_query=*/false, gate, abort_check);
     if (dim <= 0 || dim == full_dim_) return full;
     std::vector<float> out(texts.size() * static_cast<size_t>(dim), 0.0f);
     for (size_t i = 0; i < texts.size(); ++i) {
@@ -452,8 +670,13 @@ std::vector<float> LlamaEmbedder::embed_docs(const std::vector<std::string> & te
     return out;
 }
 
-std::vector<float> LlamaEmbedder::embed_query(const std::string & text, int32_t dim) {
-    auto full = embed_full({text}, /*is_query=*/true);
+std::vector<float> LlamaEmbedder::embed_query(
+    const std::string & text,
+    int32_t dim,
+    GpuPauseGate * gate,
+    const std::function<bool()> & abort_check
+) {
+    auto full = embed_full({text}, /*is_query=*/true, gate, abort_check);
     if (dim <= 0 || dim == full_dim_) return full;
     std::vector<float> out(static_cast<size_t>(dim), 0.0f);
     trunc_renorm(full.data(), full_dim_, out.data(), dim);
@@ -525,7 +748,16 @@ void LlamaReranker::init_context(const LlamaBackendConfig & cfg) {
     suffix_ids_ = tokenize_raw(kRerankSuffix, /*parse_special=*/true);
 }
 
+void LlamaReranker::clear_threadpool_locked() {
+    if (threadpool_) {
+        if (ctx_) llama_detach_threadpool(ctx_);
+        destroy_pinned_threadpool(threadpool_);
+        threadpool_ = nullptr;
+    }
+}
+
 LlamaReranker::~LlamaReranker() {
+    clear_threadpool_locked();
     if (batch_) llama_batch_ext_free(batch_);
     if (ctx_) llama_free(ctx_);
     if (own_model_ && model_) llama_model_free(model_);
@@ -534,6 +766,19 @@ LlamaReranker::~LlamaReranker() {
 void LlamaReranker::set_threads(int32_t n_threads, int32_t n_threads_batch) {
     std::lock_guard<std::mutex> lk(mu_);
     llama_set_n_threads(ctx_, resolve_threads(n_threads), resolve_threads(n_threads_batch));
+}
+
+bool LlamaReranker::set_cpu_affinity(const std::vector<int32_t> & cpus, int32_t n_threads) {
+    std::lock_guard<std::mutex> lk(mu_);
+    if (n_threads > 0) {
+        llama_set_n_threads(ctx_, n_threads, n_threads);
+    }
+    clear_threadpool_locked();
+    if (cpus.empty()) return true;
+    threadpool_ = create_pinned_threadpool(cpus, n_threads);
+    if (!threadpool_) return false;
+    llama_attach_threadpool(ctx_, threadpool_, threadpool_);
+    return true;
 }
 
 std::vector<int32_t> LlamaReranker::tokenize_raw(const std::string & text, bool parse_special) const {
@@ -557,7 +802,8 @@ std::vector<int32_t> LlamaReranker::tokenize_raw(const std::string & text, bool 
 std::vector<float> LlamaReranker::score_shared_prefix(
     const std::vector<int32_t> & p_ids,
     const std::vector<std::vector<int32_t>> & tails,
-    const PauseCheckFn & pause_check
+    const PauseCheckFn & pause_check,
+    GpuPauseGate * gate
 ) {
     llama_memory_t mem = llama_get_memory(ctx_);
     const int32_t P = static_cast<int32_t>(p_ids.size());
@@ -566,22 +812,27 @@ std::vector<float> LlamaReranker::score_shared_prefix(
 
     // Step 1: Prefill shared prefix ONCE into seq 0 (pos 0..P-1); mark only last token as output
     static const bool kProf = (std::getenv("MEMKERNEL_LLAMA_PROFILE") && std::strcmp(std::getenv("MEMKERNEL_LLAMA_PROFILE"), "1") == 0);
-    auto tp0 = Clock::now();
-    llama_memory_clear(mem, false);
-    double t_clear = elapsed_ms(tp0);
-    auto tp1 = Clock::now();
-    llama_batch_ext_clear(batch_);
-    for (int32_t p = 0; p < P; ++p) {
-        int32_t bi = llama_batch_ext_add_token(batch_, /*seq_id=*/0, p_ids[static_cast<size_t>(p)]);
-        if (bi < 0) throw std::runtime_error("LlamaReranker: prefix add_token failed");
-        llama_pos pos = p;
-        llama_batch_ext_set_pos(batch_, bi, &pos);
-        llama_batch_ext_set_output_embd(batch_, bi, p == P - 1);
+    double t_clear = 0.0;
+    double t_prefix = 0.0;
+    {
+        ScopedGpuChunk prefix_guard(gate, pause_check);
+        auto tp0 = Clock::now();
+        llama_memory_clear(mem, false);
+        t_clear = elapsed_ms(tp0);
+        auto tp1 = Clock::now();
+        llama_batch_ext_clear(batch_);
+        for (int32_t p = 0; p < P; ++p) {
+            int32_t bi = llama_batch_ext_add_token(batch_, /*seq_id=*/0, p_ids[static_cast<size_t>(p)]);
+            if (bi < 0) throw std::runtime_error("LlamaReranker: prefix add_token failed");
+            llama_pos pos = p;
+            llama_batch_ext_set_pos(batch_, bi, &pos);
+            llama_batch_ext_set_output_embd(batch_, bi, p == P - 1);
+        }
+        if (llama_process(ctx_, LLAMA_PROCESS_TYPE_DECODE, batch_) != 0) {
+            throw std::runtime_error("LlamaReranker: prefix decode failed");
+        }
+        t_prefix = elapsed_ms(tp1);
     }
-    if (llama_process(ctx_, LLAMA_PROCESS_TYPE_DECODE, batch_) != 0) {
-        throw std::runtime_error("LlamaReranker: prefix decode failed");
-    }
-    double t_prefix = elapsed_ms(tp1);
     double t_tails_total = 0.0;
     double t_rm_total = 0.0;
     int32_t n_chunks = 0;
@@ -599,9 +850,7 @@ std::vector<float> LlamaReranker::score_shared_prefix(
     std::vector<float> out(tails.size(), 0.0f);
     size_t idx = 0;
     while (idx < order.size()) {
-        if (pause_check && !pause_check()) {
-            throw std::runtime_error("LlamaReranker: aborted by pause_check");
-        }
+        ScopedGpuChunk chunk_guard(gate, pause_check);
 
         const int32_t kv_avail = max_ctx_toks - P - 16;
         int32_t B = 0;
@@ -668,16 +917,15 @@ std::vector<float> LlamaReranker::score_full_fallback(
     const std::string & query,
     const std::vector<std::string> & docs,
     const std::string & instruction,
-    const PauseCheckFn & pause_check
+    const PauseCheckFn & pause_check,
+    GpuPauseGate * gate
 ) {
     llama_memory_t mem = llama_get_memory(ctx_);
     const int32_t cap = std::max(16, max_len_ - static_cast<int32_t>(prefix_ids_.size() + suffix_ids_.size()));
     std::vector<float> out(docs.size(), 0.0f);
 
     for (size_t i = 0; i < docs.size(); ++i) {
-        if (pause_check && !pause_check()) {
-            throw std::runtime_error("LlamaReranker: aborted by pause_check");
-        }
+        ScopedGpuChunk chunk_guard(gate, pause_check);
         auto body = tokenize_raw(rerank_body_str(instruction, query, docs[i]), /*parse_special=*/false);
         if (static_cast<int32_t>(body.size()) > cap) {
             body.resize(static_cast<size_t>(cap));
@@ -710,7 +958,8 @@ std::vector<float> LlamaReranker::score(
     const std::string & query,
     const std::vector<std::string> & docs,
     const std::string & instruction,
-    const PauseCheckFn & pause_check
+    const PauseCheckFn & pause_check,
+    GpuPauseGate * gate
 ) {
     if (docs.empty()) return {};
     std::lock_guard<std::mutex> lk(mu_);
@@ -739,14 +988,14 @@ std::vector<float> LlamaReranker::score(
 
     const int32_t P = static_cast<int32_t>(prefix_ids_.size() + head_ids.size());
     if (!can_share || P + max_tail > max_len_) {
-        return score_full_fallback(query, docs, instruction, pause_check);
+        return score_full_fallback(query, docs, instruction, pause_check, gate);
     }
 
     std::vector<int32_t> p_ids;
     p_ids.reserve(static_cast<size_t>(P));
     p_ids.insert(p_ids.end(), prefix_ids_.begin(), prefix_ids_.end());
     p_ids.insert(p_ids.end(), head_ids.begin(), head_ids.end());
-    return score_shared_prefix(p_ids, tails, pause_check);
+    return score_shared_prefix(p_ids, tails, pause_check, gate);
 }
 
 }  // namespace mk

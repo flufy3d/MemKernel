@@ -853,7 +853,8 @@ NB_MODULE(_native, m) {
         .def_ro("read", &mk::RecallPackage::read)
         .def_ro("profile", &mk::RecallPackage::profile)
         .def_ro("profile_block", &mk::RecallPackage::profile_block)
-        .def_ro("recalled_block", &mk::RecallPackage::recalled_block);
+        .def_ro("recalled_block", &mk::RecallPackage::recalled_block)
+        .def_ro("cache_hit", &mk::RecallPackage::cache_hit);
 
     nb::class_<mk::ChatResult>(m, "ChatResult")
         .def_ro("reply", &mk::ChatResult::reply)
@@ -879,6 +880,31 @@ NB_MODULE(_native, m) {
         .def_prop_ro("last_auto_sleep", [](const PySession & s) { return s.impl->last_auto_sleep(); })
         .def("set_persona_prompt", [](PySession & s, const std::string & p) { s.impl->set_persona_prompt(p); })
         .def("pending_queue_size", [](const PySession & s) { return s.impl->pending_queue_size(); })
+        .def("prefetch", [](PySession & s, const std::string & partial_text,
+                            std::optional<int32_t> max_items, std::optional<int32_t> token_budget) {
+            nb::gil_scoped_release rel;
+            s.impl->prefetch(partial_text, max_items, token_budget);
+        }, nb::arg("partial_text"), nb::arg("max_items") = std::nullopt, nb::arg("token_budget") = std::nullopt)
+        .def("wait_prefetch", [](PySession & s) {
+            nb::gil_scoped_release rel;
+            s.impl->wait_prefetch();
+        })
+        .def("pause", [](PySession & s) {
+            nb::gil_scoped_release rel;
+            s.impl->pause();
+        })
+        .def("resume", [](PySession & s) {
+            nb::gil_scoped_release rel;
+            s.impl->resume();
+        })
+        .def_prop_ro("is_paused", [](const PySession & s) { return s.impl->is_paused(); })
+        .def("set_gpu_priority", [](PySession & s, int32_t priority_level) {
+            return s.impl->set_gpu_priority(priority_level);
+        }, nb::arg("priority_level"))
+        .def("set_cpu_affinity", [](PySession & s, const std::vector<int32_t> & cpus, int32_t n_threads) {
+            nb::gil_scoped_release rel;
+            return s.impl->set_cpu_affinity(cpus, n_threads);
+        }, nb::arg("cpus"), nb::arg("n_threads") = 0)
         .def("recall", [](PySession & s, const std::string & q, bool record_hits,
                           std::optional<int32_t> max_items, std::optional<int32_t> token_budget) {
             nb::gil_scoped_release rel;
@@ -933,4 +959,7 @@ NB_MODULE(_native, m) {
         .def("save", [](PySession & s, const std::string & path) { nb::gil_scoped_release rel; s.impl->save(path); })
         .def("load", [](PySession & s, const std::string & path) { nb::gil_scoped_release rel; s.impl->load(path); })
         .def("close", &PySession::close);
+
+    m.def("set_gpu_priority", &mk::set_gpu_priority, nb::arg("priority_level"));
+    m.def("get_gpu_priority", &mk::get_gpu_priority);
 }

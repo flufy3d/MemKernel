@@ -234,6 +234,7 @@ struct ModelProvider {
 
     int32_t entity_embed_dim = kEmbedFullDim;
     LlamaReranker::PauseCheckFn pause_check;
+    std::shared_ptr<GpuPauseGate> pause_gate;
 
     LlamaEmbedder * embedder() const { return raw_embedder ? raw_embedder : owned_embedder.get(); }
     LlamaReranker * reranker() const { return raw_reranker ? raw_reranker : owned_reranker.get(); }
@@ -241,10 +242,10 @@ struct ModelProvider {
 
     std::vector<int32_t> tokenize(const std::string & text) const;
     std::string detokenize(const std::vector<int32_t> & ids) const;
-    std::vector<float> embed_docs(const std::vector<std::string> & texts, int32_t dim) const;
-    std::vector<float> embed_query(const std::string & text, int32_t dim) const;
+    std::vector<float> embed_docs(const std::vector<std::string> & texts, int32_t dim, const std::function<bool()> & abort_check = nullptr) const;
+    std::vector<float> embed_query(const std::string & text, int32_t dim, const std::function<bool()> & abort_check = nullptr) const;
     std::vector<float> embed_names(const std::vector<std::string> & names) const;
-    std::vector<float> rerank(const std::string & query, const std::vector<std::string> & docs, const std::string & instruction) const;
+    std::vector<float> rerank(const std::string & query, const std::vector<std::string> & docs, const std::string & instruction, const std::function<bool()> & abort_check = nullptr) const;
 };
 
 // ================================================================ Read, Profile & Prompt types
@@ -454,8 +455,14 @@ public:
     );
 
     // Read path & profile
-    ReadResult read(const std::string & query, const ReadOptions & opts = {});
+    ReadResult read(const std::string & query, const ReadOptions & opts = {}, const std::function<bool()> & abort_check = nullptr);
+    void touch_hits(const std::vector<uint16_t> & item_ids);
     ProfileSections build_profile_sections(int32_t max_user_items = 12, int32_t max_ai_items = 6) const;
+
+    // Real-time coordination hooks (Stage 4)
+    uint64_t mutation_seq() const { return mutation_seq_.load(std::memory_order_acquire); }
+    void set_pause_gate(std::shared_ptr<GpuPauseGate> gate);
+    bool set_cpu_affinity(const std::vector<int32_t> & cpus, int32_t n_threads = 0);
 
     // Persistence (.npz)
     void save(const std::string & npz_path) const;
@@ -562,6 +569,7 @@ private:
 
     mutable std::mutex cnt_mu_;
     std::map<std::string, int64_t> counters_;
+    std::atomic<uint64_t> mutation_seq_{0};
 };
 
 }  // namespace mk

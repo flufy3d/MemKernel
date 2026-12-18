@@ -310,6 +310,7 @@ typedef struct mk_read_result {
     int32_t         used_tokens;
     char *          profile_block;
     char *          recalled_block;
+    bool            cache_hit;      /* true when mk_session_recall served directly from prefetch cache */
 } mk_read_result_t;
 
 MK_API mk_status_t mk_store_read(
@@ -425,6 +426,42 @@ MK_API mk_status_t mk_session_ingest_turn(
     const char * tool_text,
     int32_t day,            /* <= 0 -> keep current day */
     bool sleep_on_day_change
+);
+
+/* ================================================================ Stage 4: Real-Time Voice / GPU Control */
+typedef enum mk_gpu_priority {
+    MK_GPU_PRIO_LOW    = -1, /* Background CUDA stream priority (yields to host TTS/ASR/LLM) */
+    MK_GPU_PRIO_NORMAL =  0, /* Default CUDA stream priority */
+    MK_GPU_PRIO_HIGH   =  1  /* Elevated CUDA stream priority */
+} mk_gpu_priority_t;
+
+/* Non-blocking speculative prefetch on partial ASR text (latest-wins coalescing).
+ * When mk_session_recall() receives the exact same normalized text, it returns the cached
+ * result immediately without re-running embed/rerank. */
+MK_API mk_status_t mk_session_prefetch(
+    mk_session_t * session,
+    const char * partial_text,
+    int32_t max_items,      /* <= 0 -> session config default */
+    int32_t token_budget    /* <= 0 -> session config default */
+);
+
+/* Wait until any pending or in-flight prefetch finishes. */
+MK_API mk_status_t mk_session_wait_prefetch(mk_session_t * session);
+
+/* Pause GPU/rerank work so host can reclaim the GPU immediately.
+ * Rerank executes in <= 8-doc chunks and checks pause between chunks; mk_session_pause()
+ * returns as soon as the currently running chunk (if any) yields the GPU. */
+MK_API mk_status_t mk_session_pause(mk_session_t * session);
+MK_API mk_status_t mk_session_resume(mk_session_t * session);
+MK_API bool        mk_session_is_paused(const mk_session_t * session);
+
+/* Configure GPU stream priority (no-op on CPU-only builds) and CPU thread affinity. */
+MK_API mk_status_t mk_session_set_gpu_priority(mk_session_t * session, mk_gpu_priority_t priority);
+MK_API mk_status_t mk_session_set_cpu_affinity(
+    mk_session_t * session,
+    const int32_t * cpus,
+    size_t n_cpus,
+    int32_t n_threads       /* <= 0 -> match n_cpus or auto */
 );
 
 /* Wait until all queued background writes & sleeps finish. */

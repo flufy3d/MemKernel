@@ -42,6 +42,7 @@ struct RecallPackage {
     ProfileSections profile;
     std::string profile_block;
     std::string recalled_block;
+    bool cache_hit = false;
 };
 
 struct ChatResult {
@@ -83,7 +84,27 @@ public:
     const LLMClient & llm() const { return *llm_; }
     const SessionConfig & config() const { return cfg_; }
 
-    // ---- Non-blocking read path (never waits on background write queue)
+    // ---- Real-time voice / streaming interfaces (Stage 4)
+    // Speculative non-blocking prefetch on partial ASR text (latest-wins coalescing).
+    void prefetch(
+        const std::string & partial_text,
+        std::optional<int32_t> max_items = std::nullopt,
+        std::optional<int32_t> token_budget = std::nullopt
+    );
+    // Block until any pending/in-flight prefetch finishes.
+    void wait_prefetch();
+
+    // Pause / resume GPU inference at chunk boundaries (<= 8 rerank docs per chunk).
+    // pause() blocks until any currently executing GPU chunk finishes and yields the GPU.
+    void pause();
+    void resume();
+    bool is_paused() const;
+
+    // GPU stream priority (-1 = low/background, 0 = normal, +1 = high) & CPU thread affinity.
+    bool set_gpu_priority(int32_t priority_level);
+    bool set_cpu_affinity(const std::vector<int32_t> & cpus, int32_t n_threads = 0);
+
+    // ---- Non-blocking read path (returns cached prefetch on exact clean-text hit; never waits on write queue)
     RecallPackage recall(
         const std::string & query,
         bool record_hits = true,
@@ -163,7 +184,31 @@ private:
         std::shared_ptr<std::promise<ToolIngestResult>> tool_prom;
     };
 
+    struct PrefetchReq {
+        std::string query_clean;
+        int32_t max_items = 12;
+        int32_t token_budget = 512;
+        uint64_t gen = 0;
+    };
+
+    struct PrefetchCache {
+        bool valid = false;
+        std::string query_clean;
+        int32_t max_items = 0;
+        int32_t token_budget = 0;
+        uint64_t store_seq = 0;
+        RecallPackage pkg;
+    };
+
     void worker_loop();
+    void prefetch_loop();
+    RecallPackage run_recall_fresh(
+        const std::string & q_clean,
+        bool record_hits,
+        int32_t max_items,
+        int32_t token_budget,
+        const std::function<bool()> & abort_check = nullptr
+    );
     void exec_ingest_turn(const Job & j);
     std::optional<SleepResult> exec_advance_day(std::optional<int32_t> next_day, bool consolidate);
     SleepResult exec_sleep_now(bool advance_day_after, bool flush_window);
@@ -209,6 +254,20 @@ private:
     bool stop_ = false;
     std::exception_ptr worker_err_;
     std::thread worker_;
+
+    // Real-time GPU pause gate & speculative prefetch worker (Stage 4)
+    std::shared_ptr<GpuPauseGate> pause_gate_;
+    mutable std::mutex pf_mu_;
+    std::condition_variable pf_cv_;
+    std::condition_variable pf_done_cv_;
+    std::atomic<uint64_t> pf_gen_{0};
+    std::optional<PrefetchReq> pf_pending_;
+    bool pf_busy_ = false;
+    PrefetchReq pf_inflight_;
+    uint64_t pf_inflight_seq_ = 0;
+    PrefetchCache pf_cache_;
+    bool pf_stop_ = false;
+    std::thread pf_thread_;
 };
 
 }  // namespace mk
