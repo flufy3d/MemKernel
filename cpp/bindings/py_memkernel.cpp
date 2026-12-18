@@ -426,7 +426,18 @@ NB_MODULE(_native, m) {
         .def_rw("use_reranker", &mk::StoreConfig::use_reranker)
         .def_rw("use_tier_eviction", &mk::StoreConfig::use_tier_eviction)
         .def_rw("tau_rel", &mk::StoreConfig::tau_rel)
+        .def_rw("tau_gate", &mk::StoreConfig::tau_gate)
         .def_rw("read_token_budget", &mk::StoreConfig::read_token_budget)
+        .def_rw("logdet_tau", &mk::StoreConfig::logdet_tau)
+        .def_rw("logdet_gamma", &mk::StoreConfig::logdet_gamma)
+        .def_rw("logdet_beta", &mk::StoreConfig::logdet_beta)
+        .def_rw("lex_weight", &mk::StoreConfig::lex_weight)
+        .def_rw("ent_weight", &mk::StoreConfig::ent_weight)
+        .def_rw("bridge_alpha", &mk::StoreConfig::bridge_alpha)
+        .def_rw("facloc_lam_e", &mk::StoreConfig::facloc_lam_e)
+        .def_rw("facloc_lam_t", &mk::StoreConfig::facloc_lam_t)
+        .def_rw("evict_alpha", &mk::StoreConfig::evict_alpha)
+        .def_rw("evict_beta", &mk::StoreConfig::evict_beta)
         .def_rw("verify_every_op", &mk::StoreConfig::verify_every_op);
 
     nb::class_<mk::StoreLayout>(m, "StoreLayout")
@@ -595,6 +606,7 @@ NB_MODULE(_native, m) {
         .def("compact_name_arena", [](PyStore & s) { return s.st().compact_name_arena(); })
         .def("gc_orphan_entities", [](PyStore & s) { return s.st().gc_orphan_entities(); })
         .def("evict_to_low_water", [](PyStore & s, std::optional<double> w) { return s.st().evict_to_low_water(w); }, nb::arg("target_water") = std::nullopt)
+        .def("shadow_price", [](const PyStore & s) { return s.st().shadow_price(); })
         .def("eviction_key", [](const PyStore & s, uint16_t iid) { return s.st().eviction_key(iid); })
         .def("evict_one", [](PyStore & s, const std::unordered_set<uint16_t> & p, bool ac) { return s.st().evict_one(p, ac); },
              nb::arg("protect") = std::unordered_set<uint16_t>{}, nb::arg("allow_core") = true)
@@ -779,6 +791,9 @@ NB_MODULE(_native, m) {
         .def_rw("update_style_focus", &mk::OpsConfig::update_style_focus)
         .def_rw("provenance_check", &mk::OpsConfig::provenance_check)
         .def_rw("provenance_fallback_episodic", &mk::OpsConfig::provenance_fallback_episodic)
+        .def_rw("residual_audit_enabled", &mk::OpsConfig::residual_audit_enabled)
+        .def_rw("residual_cov_threshold", &mk::OpsConfig::residual_cov_threshold)
+        .def_rw("residual_uncovered_ratio", &mk::OpsConfig::residual_uncovered_ratio)
         .def_rw("model", &mk::OpsConfig::model);
 
     nb::class_<mk::ToolIngestResult>(m, "ToolIngestResult")
@@ -791,6 +806,8 @@ NB_MODULE(_native, m) {
         .def_ro("n_ops", &mk::MicroBatchResult::n_ops)
         .def_ro("fabricated_rejected", &mk::MicroBatchResult::fabricated_rejected)
         .def_ro("lock_blocked", &mk::MicroBatchResult::lock_blocked)
+        .def_ro("audit_triggered", &mk::MicroBatchResult::audit_triggered)
+        .def_ro("audit_ops_added", &mk::MicroBatchResult::audit_ops_added)
         .def_ro("parse_ok", &mk::MicroBatchResult::parse_ok);
 
     nb::class_<mk::SleepResult>(m, "SleepResult")

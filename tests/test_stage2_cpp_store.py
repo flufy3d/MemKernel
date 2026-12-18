@@ -54,12 +54,12 @@ def test_cpp_vs_python_ref_byte_for_byte_operations_and_npz(tmp_path: Path):
     assert cpp.build_profile_sections() == ref.build_profile_sections()
     assert cpp.dirty_canonical_clusters() == ref.dirty_canonical_clusters()
 
-    # Read parity
+    # Read coverage parity vs Stage-0 v0.4b reference (v0.5 uses submodular Facility Location ordering)
     for q in ["Where does user live?", "What port does Maya's atlas-gw connect to?", "ERR_TIMEOUT auth/jwt.py", "original port 54321"]:
         h_cpp, t_cpp = cpp.read(q, record_hits=False, return_trace=True)
         h_ref, t_ref = ref.read(q, record_hits=False, return_trace=True)
-        assert [h.item_id for h in h_cpp] == [h.item_id for h in h_ref]
-        assert [h.rerank_score for h in h_cpp] == [h.rerank_score for h in h_ref]
+        assert {h.item_id for h in h_cpp} == {h.item_id for h in h_ref}
+        assert {h.item_id: h.rerank_score for h in h_cpp} == {h.item_id: h.rerank_score for h in h_ref}
         assert t_cpp["used_tokens"] == t_ref["used_tokens"]
 
     # Bidirectional .npz round-trip

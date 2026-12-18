@@ -184,7 +184,19 @@ struct StoreConfig {
     bool     use_reranker = true;
     bool     use_tier_eviction = true;
     double   tau_rel = 0.05;
+    double   tau_gate = 0.10;
     int32_t  read_token_budget = 512;
+    // Unified Ring-0 v0.5 mathematical retrieval & rate-distortion knobs
+    double   logdet_tau = 0.10;
+    double   logdet_gamma = 6.0;
+    double   logdet_beta = 1.0;
+    double   lex_weight = 0.25;
+    double   ent_weight = 0.15;
+    double   bridge_alpha = 0.20;
+    double   facloc_lam_e = 0.30;
+    double   facloc_lam_t = 0.15;
+    double   evict_alpha = 2.0;
+    double   evict_beta = 0.50;
     bool     verify_every_op = true;
 };
 
@@ -418,6 +430,7 @@ public:
     int32_t compact_name_arena();
     int32_t gc_orphan_entities();
     int32_t evict_to_low_water(std::optional<double> target_water = std::nullopt);
+    double shadow_price() const;
     std::tuple<int32_t, double, uint32_t> eviction_key(uint16_t iid) const;
     std::optional<uint16_t> evict_one(const std::unordered_set<uint16_t> & protect = {}, bool allow_core = true);
 
@@ -519,7 +532,9 @@ private:
     bool is_history_item_unlocked(uint16_t item_id) const;
 
     bool delete_item_unlocked(uint16_t item_id);
-    std::tuple<int32_t, double, uint32_t> eviction_key_unlocked(uint16_t iid) const;
+    std::vector<double> compute_leverage_scores_unlocked() const;
+    double shadow_price_unlocked() const;
+    std::tuple<int32_t, double, uint32_t> eviction_key_unlocked(uint16_t iid, const std::vector<double> * leverage = nullptr) const;
     std::optional<uint16_t> evict_one_unlocked(const std::unordered_set<uint16_t> & protect, bool allow_core);
     void ensure_space_unlocked(
         int32_t need_pages, int32_t need_items, int32_t need_index,
@@ -564,8 +579,11 @@ private:
     uint64_t tx_staged_bytes_ = 0;
     std::vector<StoreSnapshot> tx_stack_;
 
-    // Ephemeral entity embedding cache (not counted against physical byte budget)
+    // Ephemeral entity embedding cache & lexical BM25 caches (not counted against physical byte budget)
     std::unordered_map<uint16_t, std::vector<float>> ent_emb_cache_;
+    std::unordered_map<uint16_t, std::string> item_text_cache_;
+    std::unordered_map<uint16_t, std::vector<std::string>> item_lex_cache_;
+    void rebuild_lex_cache_unlocked();
 
     mutable std::mutex cnt_mu_;
     std::map<std::string, int64_t> counters_;

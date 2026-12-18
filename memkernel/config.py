@@ -67,7 +67,19 @@ class StoreConfig:
     use_reranker: bool = True
     use_tier_eviction: bool = True
     tau_rel: float = 0.05
+    tau_gate: float = 0.10
     read_token_budget: int = 512
+    # Unified Ring-0 v0.5 mathematical retrieval & rate-distortion knobs
+    logdet_tau: float = 0.10
+    logdet_gamma: float = 6.0
+    logdet_beta: float = 1.0
+    lex_weight: float = 0.25
+    ent_weight: float = 0.15
+    bridge_alpha: float = 0.20
+    facloc_lam_e: float = 0.30
+    facloc_lam_t: float = 0.15
+    evict_alpha: float = 2.0
+    evict_beta: float = 0.50
     # Integrity verification
     verify_every_op: bool = True
 
@@ -160,6 +172,9 @@ class OpsConfig:
     update_style_focus: bool = True
     provenance_check: bool = True
     provenance_fallback_episodic: bool = True
+    residual_audit_enabled: bool = False
+    residual_cov_threshold: float = 0.65
+    residual_uncovered_ratio: float = 0.55
     model: Optional[str] = None  # Optional override model for background memory ops
 
 

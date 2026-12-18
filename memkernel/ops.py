@@ -51,6 +51,9 @@ def _to_native_ops_cfg(cfg: OpsConfig) -> _N.OpsConfig:
     c.update_style_focus = bool(cfg.update_style_focus)
     c.provenance_check = bool(cfg.provenance_check)
     c.provenance_fallback_episodic = bool(cfg.provenance_fallback_episodic)
+    c.residual_audit_enabled = bool(cfg.residual_audit_enabled)
+    c.residual_cov_threshold = float(cfg.residual_cov_threshold)
+    c.residual_uncovered_ratio = float(cfg.residual_uncovered_ratio)
     c.model = str(cfg.model or "")
     return c
 
@@ -159,6 +162,8 @@ class MicroBatchUpdater:
             "n_ops": int(r.n_ops),
             "fabricated_rejected": int(r.fabricated_rejected),
             "lock_blocked": int(r.lock_blocked),
+            "audit_triggered": int(r.audit_triggered),
+            "audit_ops_added": int(r.audit_ops_added),
             "parse_ok": bool(r.parse_ok),
         }
 
