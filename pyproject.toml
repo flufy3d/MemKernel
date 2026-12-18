@@ -24,9 +24,9 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-local = [
-    "torch>=2.2",
-    "transformers>=4.46",
+build = [
+    "nanobind>=2.0",
+    "cmake>=3.18",
 ]
 yaml = [
     "pyyaml>=6.0",
@@ -35,8 +35,8 @@ dev = [
     "pytest>=8.0",
 ]
 all = [
-    "torch>=2.2",
-    "transformers>=4.46",
+    "nanobind>=2.0",
+    "cmake>=3.18",
     "pyyaml>=6.0",
     "pytest>=8.0",
 ]
