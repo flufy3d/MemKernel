@@ -1,6 +1,8 @@
 cmake_minimum_required(VERSION 3.18)
 project(memkernel_cpp LANGUAGES C CXX)
 
+set(CMAKE_C_STANDARD 11)
+set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
@@ -12,9 +14,15 @@ set(LLAMA_BIN_DIR "${LLAMA_CPP_BUILD_DIR}/bin")
 find_library(LLAMA_LIB llama PATHS "${LLAMA_BIN_DIR}" NO_DEFAULT_PATH REQUIRED)
 find_library(GGML_LIB ggml PATHS "${LLAMA_BIN_DIR}" NO_DEFAULT_PATH REQUIRED)
 find_library(GGML_BASE_LIB ggml-base PATHS "${LLAMA_BIN_DIR}" NO_DEFAULT_PATH REQUIRED)
+find_package(ZLIB REQUIRED)
 
 add_library(memkernel SHARED
     src/mk_llama.cpp
+    src/mk_text.cpp
+    src/mk_npz.cpp
+    src/mk_store.cpp
+    src/mk_capi.cpp
+    "${LLAMA_CPP_DIR}/vendor/hash/sha256/sha256.c"
 )
 target_include_directories(memkernel PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/../include"
@@ -22,16 +30,30 @@ target_include_directories(memkernel PUBLIC
     "${LLAMA_CPP_DIR}/include"
     "${LLAMA_CPP_DIR}/ggml/include"
 )
+target_include_directories(memkernel PRIVATE
+    "${LLAMA_CPP_DIR}/src"
+    "${LLAMA_CPP_DIR}/vendor"
+    "${LLAMA_CPP_DIR}/vendor/hash"
+)
 target_link_libraries(memkernel PUBLIC
     "${LLAMA_LIB}"
     "${GGML_LIB}"
     "${GGML_BASE_LIB}"
+    ZLIB::ZLIB
     pthread
     dl
 )
 set_target_properties(memkernel PROPERTIES
     BUILD_RPATH "${LLAMA_BIN_DIR}"
     INSTALL_RPATH "$ORIGIN:${LLAMA_BIN_DIR}"
+)
+
+# Pure C11 ABI smoke & concurrency test (verifies include/memkernel.h contains zero C++ types)
+add_executable(test_capi tests/test_capi.c)
+target_link_libraries(test_capi PRIVATE memkernel pthread m)
+target_compile_options(test_capi PRIVATE -Wall -Wextra -Werror -Wpedantic)
+set_target_properties(test_capi PROPERTIES
+    BUILD_RPATH "${CMAKE_CURRENT_BINARY_DIR}:${LLAMA_BIN_DIR}"
 )
 
 # Python nanobind module (`memkernel._native`)
