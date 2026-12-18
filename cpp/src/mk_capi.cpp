@@ -1,4 +1,7 @@
 #include "memkernel.h"
+#include "mk_llm.hpp"
+#include "mk_ops.hpp"
+#include "mk_session.hpp"
 #include "mk_store.hpp"
 
 #include <cstdlib>
@@ -8,7 +11,11 @@
 #include <vector>
 
 struct mk_store {
-    std::unique_ptr<mk::Store> impl;
+    std::shared_ptr<mk::Store> impl;
+};
+
+struct mk_session {
+    std::unique_ptr<mk::Session> impl;
 };
 
 namespace {
@@ -33,11 +40,13 @@ char * dup_cstr(const std::string & s) {
 
 mk_status_t translate_exception(const std::exception & e) {
     set_error(e.what());
-    if (dynamic_cast<const mk::InvariantError *>(&e))     return MK_ERR_INVARIANT;
-    if (dynamic_cast<const mk::SourceLockError *>(&e))    return MK_ERR_SOURCE_LOCK;
-    if (dynamic_cast<const mk::WriteRejectedError *>(&e)) return MK_ERR_WRITE_REJECTED;
-    if (dynamic_cast<const mk::TxBudgetError *>(&e))      return MK_ERR_TX_BUDGET;
-    if (dynamic_cast<const std::invalid_argument *>(&e))  return MK_ERR_INVALID_ARG;
+    if (dynamic_cast<const mk::BillingViolationError *>(&e)) return MK_ERR_BILLING;
+    if (dynamic_cast<const mk::LLMRequestError *>(&e))       return MK_ERR_LLM;
+    if (dynamic_cast<const mk::InvariantError *>(&e))        return MK_ERR_INVARIANT;
+    if (dynamic_cast<const mk::SourceLockError *>(&e))       return MK_ERR_SOURCE_LOCK;
+    if (dynamic_cast<const mk::WriteRejectedError *>(&e))    return MK_ERR_WRITE_REJECTED;
+    if (dynamic_cast<const mk::TxBudgetError *>(&e))         return MK_ERR_TX_BUDGET;
+    if (dynamic_cast<const std::invalid_argument *>(&e))     return MK_ERR_INVALID_ARG;
     return MK_ERR_INTERNAL;
 }
 
@@ -284,7 +293,7 @@ mk_status_t mk_store_create(
     try {
         clear_error();
         auto handle = std::make_unique<mk_store>();
-        handle->impl = std::make_unique<mk::Store>(from_c_config(cfg), from_c_provider(provider));
+        handle->impl = std::make_shared<mk::Store>(from_c_config(cfg), from_c_provider(provider));
         *out_store = handle.release();
         return MK_OK;
     } catch (const std::exception & e) {
@@ -307,7 +316,7 @@ mk_status_t mk_store_from_file(
         clear_error();
         auto handle = std::make_unique<mk_store>();
         std::optional<mk::StoreConfig> ov = overrides ? std::optional<mk::StoreConfig>(from_c_config(overrides)) : std::nullopt;
-        handle->impl = mk::Store::from_file(npz_path, from_c_provider(provider), ov);
+        handle->impl = std::shared_ptr<mk::Store>(mk::Store::from_file(npz_path, from_c_provider(provider), ov).release());
         *out_store = handle.release();
         return MK_OK;
     } catch (const std::exception & e) {
@@ -685,6 +694,317 @@ mk_status_t mk_store_format_profile(
 
 void mk_string_free(char * s) {
     std::free(s);
+}
+
+/* ================================================================ Stage 3 C API */
+mk_llm_config_t mk_llm_config_default(void) {
+    mk_llm_config_t c{};
+    c.provider = "openai_compatible";
+    c.base_url = "https://api.openai.com/v1";
+    c.model = "deepseek-chat";
+    c.api_key = nullptr;
+    c.api_key_env = "OPENAI_API_KEY";
+    c.reasoning_effort = nullptr;
+    c.json_schema_mode = "strict";
+    c.user_agent = "memkernel/0.1";
+    c.cache_dir = ".memkernel_cache/llm";
+    c.audit_path = ".memkernel_cache/llm_audit.jsonl";
+    c.default_session_id = "memkernel-default";
+    c.usage_url = nullptr;
+    c.timeout_s = 90.0;
+    c.max_retries = 4;
+    c.min_interval_s = 0.02;
+    c.use_cache = false;
+    c.enforce_go_billing = false;
+    return c;
+}
+
+mk_ops_config_t mk_ops_config_default(void) {
+    mk_ops_config_t c{};
+    c.evict_chunk = 6;
+    c.k_ctx = 28;
+    c.include_core_in_ctx = true;
+    c.extract_max_tokens = 1024;
+    c.tool_extract_enabled = true;
+    c.tool_extract_max_tokens = 512;
+    c.tool_fallback_raw = true;
+    c.sleep_enabled = true;
+    c.sleep_max_clusters = 12;
+    c.sleep_max_tokens = 768;
+    c.update_style_focus = true;
+    c.provenance_check = true;
+    c.provenance_fallback_episodic = true;
+    c.model = nullptr;
+    return c;
+}
+
+mk_session_config_t mk_session_config_default(void) {
+    mk_session_config_t c{};
+    c.model = nullptr;
+    c.persona_prompt = mk::kDefaultPersonaPrompt;
+    c.caller_system = "";
+    c.session_id = "memkernel-session";
+    c.window_k = 4;
+    c.profile_max_user = 12;
+    c.profile_max_ai = 6;
+    c.max_recalled_items = 12;
+    c.read_token_budget = 512;
+    c.reply_max_tokens = 512;
+    c.reply_temperature = 0.0;
+    c.full_context_max_tool_chars = 1800;
+    c.auto_sleep_enabled = true;
+    c.auto_sleep_min_turns = 40;
+    c.auto_sleep_pressure = 0.85;
+    c.auto_sleep_idle_seconds = 0.0;
+    return c;
+}
+
+mk_status_t mk_session_create(
+    const mk_store_config_t * store_cfg,
+    const mk_model_provider_t * provider,
+    const mk_llm_config_t * llm_cfg,
+    const mk_ops_config_t * ops_cfg,
+    const mk_session_config_t * session_cfg,
+    mk_session_t ** out_session
+) {
+    if (!out_session) { set_error("out_session is null"); return MK_ERR_INVALID_ARG; }
+    *out_session = nullptr;
+    try {
+        clear_error();
+        auto store = std::make_shared<mk::Store>(from_c_config(store_cfg), from_c_provider(provider));
+
+        mk::LLMConfig lc;
+        if (llm_cfg) {
+            if (llm_cfg->provider) lc.provider = llm_cfg->provider;
+            if (llm_cfg->base_url) lc.base_url = llm_cfg->base_url;
+            if (llm_cfg->model) lc.model = llm_cfg->model;
+            if (llm_cfg->api_key) lc.api_key = llm_cfg->api_key;
+            if (llm_cfg->api_key_env) lc.api_key_env = llm_cfg->api_key_env;
+            if (llm_cfg->reasoning_effort && llm_cfg->reasoning_effort[0]) lc.reasoning_effort = llm_cfg->reasoning_effort;
+            if (llm_cfg->json_schema_mode) lc.json_schema_mode = llm_cfg->json_schema_mode;
+            if (llm_cfg->user_agent) lc.user_agent = llm_cfg->user_agent;
+            lc.cache_dir = llm_cfg->cache_dir ? llm_cfg->cache_dir : "";
+            lc.audit_path = llm_cfg->audit_path ? llm_cfg->audit_path : "";
+            if (llm_cfg->default_session_id) lc.default_session_id = llm_cfg->default_session_id;
+            if (llm_cfg->usage_url) lc.usage_url = llm_cfg->usage_url;
+            lc.timeout_s = llm_cfg->timeout_s;
+            lc.max_retries = llm_cfg->max_retries;
+            lc.min_interval_s = llm_cfg->min_interval_s;
+            lc.use_cache = llm_cfg->use_cache;
+            lc.enforce_go_billing = llm_cfg->enforce_go_billing;
+        }
+        auto llm = std::make_shared<mk::LLMClient>(lc);
+
+        mk::OpsConfig oc;
+        if (ops_cfg) {
+            oc.evict_chunk = ops_cfg->evict_chunk;
+            oc.k_ctx = ops_cfg->k_ctx;
+            oc.include_core_in_ctx = ops_cfg->include_core_in_ctx;
+            oc.extract_max_tokens = ops_cfg->extract_max_tokens;
+            oc.tool_extract_enabled = ops_cfg->tool_extract_enabled;
+            oc.tool_extract_max_tokens = ops_cfg->tool_extract_max_tokens;
+            oc.tool_fallback_raw = ops_cfg->tool_fallback_raw;
+            oc.sleep_enabled = ops_cfg->sleep_enabled;
+            oc.sleep_max_clusters = ops_cfg->sleep_max_clusters;
+            oc.sleep_max_tokens = ops_cfg->sleep_max_tokens;
+            oc.update_style_focus = ops_cfg->update_style_focus;
+            oc.provenance_check = ops_cfg->provenance_check;
+            oc.provenance_fallback_episodic = ops_cfg->provenance_fallback_episodic;
+            if (ops_cfg->model) oc.model = ops_cfg->model;
+        }
+
+        mk::SessionConfig sc;
+        if (session_cfg) {
+            if (session_cfg->model) sc.model = session_cfg->model;
+            if (session_cfg->persona_prompt) sc.persona_prompt = session_cfg->persona_prompt;
+            if (session_cfg->caller_system) sc.caller_system = session_cfg->caller_system;
+            if (session_cfg->session_id) sc.session_id = session_cfg->session_id;
+            sc.window_k = session_cfg->window_k;
+            sc.profile_max_user = session_cfg->profile_max_user;
+            sc.profile_max_ai = session_cfg->profile_max_ai;
+            sc.max_recalled_items = session_cfg->max_recalled_items;
+            sc.read_token_budget = session_cfg->read_token_budget;
+            sc.reply_max_tokens = session_cfg->reply_max_tokens;
+            sc.reply_temperature = session_cfg->reply_temperature;
+            sc.full_context_max_tool_chars = session_cfg->full_context_max_tool_chars;
+            sc.auto_sleep_enabled = session_cfg->auto_sleep_enabled;
+            sc.auto_sleep_min_turns = session_cfg->auto_sleep_min_turns;
+            sc.auto_sleep_pressure = session_cfg->auto_sleep_pressure;
+            sc.auto_sleep_idle_seconds = session_cfg->auto_sleep_idle_seconds;
+        }
+
+        auto handle = std::make_unique<mk_session>();
+        handle->impl = std::make_unique<mk::Session>(std::move(store), std::move(llm), sc, oc);
+        *out_session = handle.release();
+        return MK_OK;
+    } catch (const std::exception & e) {
+        return translate_exception(e);
+    } catch (...) {
+        set_error("unknown error");
+        return MK_ERR_INTERNAL;
+    }
+}
+
+void mk_session_destroy(mk_session_t * session) {
+    delete session;
+}
+
+mk_status_t mk_session_recall(
+    mk_session_t * session,
+    const char * query,
+    bool record_hits,
+    int32_t max_items,
+    int32_t token_budget,
+    mk_read_result_t * out_result
+) {
+    if (!session || !session->impl || !query || !out_result) { set_error("null argument"); return MK_ERR_INVALID_ARG; }
+    std::memset(out_result, 0, sizeof(*out_result));
+    try {
+        clear_error();
+        auto pkg = session->impl->recall(
+            query, record_hits,
+            max_items > 0 ? std::optional<int32_t>(max_items) : std::nullopt,
+            token_budget > 0 ? std::optional<int32_t>(token_budget) : std::nullopt
+        );
+        out_result->used_tokens = pkg.read.used_tokens;
+        out_result->profile_block = dup_cstr(pkg.profile_block);
+        out_result->recalled_block = dup_cstr(pkg.recalled_block);
+        if (!pkg.read.selected_iids.empty()) {
+            out_result->n_selected = pkg.read.selected_iids.size();
+            out_result->selected_iids = static_cast<uint16_t *>(std::malloc(pkg.read.selected_iids.size() * sizeof(uint16_t)));
+            std::memcpy(out_result->selected_iids, pkg.read.selected_iids.data(), pkg.read.selected_iids.size() * sizeof(uint16_t));
+        }
+        if (!pkg.read.hits.empty()) {
+            out_result->n_hits = pkg.read.hits.size();
+            out_result->hits = static_cast<mk_read_hit_t *>(std::calloc(pkg.read.hits.size(), sizeof(mk_read_hit_t)));
+            for (size_t i = 0; i < pkg.read.hits.size(); ++i) {
+                const auto & h = pkg.read.hits[i];
+                auto & dst = out_result->hits[i];
+                dst.item_id = h.item_id;
+                dst.text = dup_cstr(h.text);
+                dst.kind = static_cast<mk_item_kind_t>(h.kind);
+                dst.src = static_cast<mk_item_src_t>(h.src);
+                dst.owner = static_cast<mk_item_owner_t>(h.owner);
+                dst.tier = static_cast<mk_item_tier_t>(h.tier);
+                dst.day = h.day;
+                dst.created = h.created;
+                dst.n_tokens = h.n_tokens;
+                dst.dense_score = h.dense_score;
+                dst.sparse_score = h.sparse_score;
+                dst.hop_score = h.hop_score;
+                dst.coarse_score = h.coarse_score;
+                dst.rerank_score = h.rerank_score;
+                dst.is_history = h.is_history;
+                dst.superseded_day = h.superseded_day;
+                if (!h.entities.empty()) {
+                    dst.n_entities = h.entities.size();
+                    dst.entities = static_cast<char **>(std::calloc(h.entities.size(), sizeof(char *)));
+                    for (size_t e = 0; e < h.entities.size(); ++e) dst.entities[e] = dup_cstr(h.entities[e]);
+                }
+            }
+        }
+        return MK_OK;
+    } catch (const std::exception & e) {
+        mk_read_result_free(out_result);
+        return translate_exception(e);
+    } catch (...) {
+        mk_read_result_free(out_result);
+        set_error("unknown error");
+        return MK_ERR_INTERNAL;
+    }
+}
+
+mk_status_t mk_session_ingest_turn(
+    mk_session_t * session,
+    const char * user_text,
+    const char * assistant_text,
+    const char * tool_text,
+    int32_t day,
+    bool sleep_on_day_change
+) {
+    if (!session || !session->impl) { set_error("null session"); return MK_ERR_INVALID_ARG; }
+    try {
+        clear_error();
+        session->impl->ingest_turn_async(
+            user_text ? user_text : "",
+            assistant_text ? assistant_text : "",
+            tool_text ? tool_text : "",
+            day > 0 ? std::optional<int32_t>(day) : std::nullopt,
+            sleep_on_day_change
+        );
+        return MK_OK;
+    } catch (const std::exception & e) {
+        return translate_exception(e);
+    } catch (...) {
+        set_error("unknown error");
+        return MK_ERR_INTERNAL;
+    }
+}
+
+mk_status_t mk_session_drain(mk_session_t * session) {
+    if (!session || !session->impl) { set_error("null session"); return MK_ERR_INVALID_ARG; }
+    try { clear_error(); session->impl->drain(); return MK_OK; }
+    catch (const std::exception & e) { return translate_exception(e); }
+    catch (...) { set_error("unknown error"); return MK_ERR_INTERNAL; }
+}
+
+size_t mk_session_pending_queue(const mk_session_t * session) {
+    if (!session || !session->impl) return 0;
+    return session->impl->pending_queue_size();
+}
+
+mk_status_t mk_session_advance_day(mk_session_t * session, int32_t next_day, bool consolidate) {
+    if (!session || !session->impl) { set_error("null session"); return MK_ERR_INVALID_ARG; }
+    try {
+        clear_error();
+        session->impl->advance_day(next_day > 0 ? std::optional<int32_t>(next_day) : std::nullopt, consolidate);
+        return MK_OK;
+    } catch (const std::exception & e) { return translate_exception(e); }
+    catch (...) { set_error("unknown error"); return MK_ERR_INTERNAL; }
+}
+
+mk_status_t mk_session_end_day(mk_session_t * session, int32_t next_day) {
+    if (!session || !session->impl) { set_error("null session"); return MK_ERR_INVALID_ARG; }
+    try {
+        clear_error();
+        session->impl->end_day(next_day > 0 ? std::optional<int32_t>(next_day) : std::nullopt);
+        return MK_OK;
+    } catch (const std::exception & e) { return translate_exception(e); }
+    catch (...) { set_error("unknown error"); return MK_ERR_INTERNAL; }
+}
+
+mk_status_t mk_session_end_session(mk_session_t * session) {
+    if (!session || !session->impl) { set_error("null session"); return MK_ERR_INVALID_ARG; }
+    try { clear_error(); session->impl->end_session(); return MK_OK; }
+    catch (const std::exception & e) { return translate_exception(e); }
+    catch (...) { set_error("unknown error"); return MK_ERR_INTERNAL; }
+}
+
+mk_status_t mk_session_save(mk_session_t * session, const char * npz_path) {
+    if (!session || !session->impl || !npz_path) { set_error("null argument"); return MK_ERR_INVALID_ARG; }
+    try { clear_error(); session->impl->save(npz_path); return MK_OK; }
+    catch (const std::exception & e) { return translate_exception(e); }
+    catch (...) { set_error("unknown error"); return MK_ERR_INTERNAL; }
+}
+
+mk_status_t mk_session_load(mk_session_t * session, const char * npz_path) {
+    if (!session || !session->impl || !npz_path) { set_error("null argument"); return MK_ERR_INVALID_ARG; }
+    try { clear_error(); session->impl->load(npz_path); return MK_OK; }
+    catch (const std::exception & e) { return translate_exception(e); }
+    catch (...) { set_error("unknown error"); return MK_ERR_INTERNAL; }
+}
+
+mk_status_t mk_session_snapshot_hash(mk_session_t * session, char out_hex[65]) {
+    if (!session || !session->impl || !out_hex) { set_error("null argument"); return MK_ERR_INVALID_ARG; }
+    try {
+        clear_error();
+        session->impl->drain();
+        std::string h = session->impl->store().snapshot_hash();
+        std::memcpy(out_hex, h.data(), 64);
+        out_hex[64] = '\0';
+        return MK_OK;
+    } catch (const std::exception & e) { return translate_exception(e); }
+    catch (...) { set_error("unknown error"); return MK_ERR_INTERNAL; }
 }
 
 }  // extern "C"

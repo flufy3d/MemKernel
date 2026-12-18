@@ -1,23 +1,21 @@
-"""MemKernelSession: General-purpose chat & coding memory engine with 4-arm comparison,
-auto-sleep consolidation, and first-class Manager + 1M Subagent handoff primitives.
+"""MemKernelSession: Thin Python shell over the C++ async write-queued Session engine (`libmemkernel`).
 
 Design invariants:
 - ZERO regex calls in this module.
-- Single frozen domain-neutral system prompt (ZERO dynamic per-turn hint suffixes).
-- Native `caller_system` and `tools`/`tool_choice` passthrough.
-- Configurable prompt-size knobs (`window_k`, `profile_max_user`, `profile_max_ai`,
-  `max_recalled_items`, `read_token_budget`, `reply_max_tokens`, `full_context_max_tool_chars`).
+- Background C++ FIFO worker handles all write extraction & sleep consolidation without blocking reads or turns.
+- Preserves 4-arm benchmark comparison (`memkernel`, `nomem`, `lru_rag`, `full_context`) and Manager+Subagent syscalls.
 """
 from __future__ import annotations
 
+import json
 import threading
-import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Optional, Sequence
+from typing import Any, Callable, Optional, Sequence
 
 import numpy as np
 
+from . import _native as _N
 from . import common as C
 from . import ops as O
 from . import store as S
@@ -79,6 +77,21 @@ class SubagentBrief:
             blocks.append(self.recalled_context)
         blocks.append(f"<task>\n{self.task}\n</task>")
         return "\n\n".join(blocks)
+
+
+def _sleep_result_to_dict(r: _N.SleepResult) -> dict[str, Any]:
+    return {
+        "day": int(r.day),
+        "pressure_before": float(r.pressure_before),
+        "pressure_after": float(r.pressure_after),
+        "reached_low_water": bool(r.reached_low_water),
+        "n_clusters": int(r.n_clusters),
+        "commits": int(r.commits),
+        "rollbacks": int(r.rollbacks),
+        "ops_applied": int(r.ops_applied),
+        "ops_rejected": int(r.ops_rejected),
+        "evicted": int(r.evicted),
+    }
 
 
 # ================================================================== Fixed-byte LRU RAG baseline
@@ -150,7 +163,7 @@ class LRURagStore:
 
 # ================================================================== MemKernelSession
 class MemKernelSession:
-    """Universal chat, coding, and Manager+Subagent memory session engine."""
+    """Universal chat, coding, and Manager+Subagent memory session engine (backed by C++ async worker)."""
 
     def __init__(
         self,
@@ -172,13 +185,14 @@ class MemKernelSession:
         if self.cfg.arm not in ARMS:
             raise ValueError(f"unknown arm {self.cfg.arm!r}, expected one of {ARMS}")
         self.session_id = session_id
-        self.cur_day = 1
+        self._cur_day = 1
         self._lock = threading.RLock()
 
         self.store: Optional[S.MemKernelStore] = None
         self.updater: Optional[O.MicroBatchUpdater] = None
         self.sleeper: Optional[O.NightlyConsolidator] = None
         self.lru: Optional[LRURagStore] = None
+        self._native_sess: Optional[_N.Session] = None
 
         sc = store_cfg or StoreConfig()
         oc = ops_cfg or OpsConfig(model=self.cfg.model)
@@ -186,20 +200,45 @@ class MemKernelSession:
             self.store = S.MemKernelStore(tokenizer, embedder, reranker, config=sc)
             self.updater = O.MicroBatchUpdater(llm, oc)
             self.sleeper = O.NightlyConsolidator(llm, oc)
+            native_llm = O._ensure_native_llm(llm)
+            nsc = _N.SessionConfig()
+            nsc.model = str(self.cfg.model or getattr(llm, "model", ""))
+            nsc.persona_prompt = self._resolve_persona_prompt()
+            nsc.caller_system = str(self.cfg.caller_system or "")
+            nsc.window_k = int(self.cfg.window_k)
+            nsc.profile_max_user = int(self.cfg.profile_max_user)
+            nsc.profile_max_ai = int(self.cfg.profile_max_ai)
+            nsc.max_recalled_items = int(self.cfg.max_recalled_items)
+            nsc.read_token_budget = int(self.cfg.read_token_budget or sc.read_token_budget)
+            nsc.reply_max_tokens = int(self.cfg.reply_max_tokens)
+            nsc.reply_temperature = float(self.cfg.reply_temperature)
+            nsc.full_context_max_tool_chars = int(self.cfg.full_context_max_tool_chars)
+            nsc.auto_sleep_enabled = bool(self.cfg.auto_sleep_enabled)
+            nsc.auto_sleep_min_turns = int(self.cfg.auto_sleep_min_turns)
+            nsc.auto_sleep_pressure = float(self.cfg.auto_sleep_pressure)
+            nsc.auto_sleep_idle_seconds = float(self.cfg.auto_sleep_idle_seconds)
+            nsc.session_id = str(session_id)
+            self._native_sess = _N.Session(self.store._native, native_llm, nsc, O._to_native_ops_cfg(oc))
         elif self.cfg.arm == "lru_rag":
             assert sc.capacity_bytes is not None
             self.lru = LRURagStore(tokenizer, embedder, capacity_bytes=sc.capacity_bytes, dim=sc.dim)
 
         self.recent_turns: list[O.Turn] = []
-        self.pending_flush: list[O.Turn] = []
-        self._prev_flushed: list[O.Turn] = []
         self.all_turns: list[O.Turn] = []  # Only populated when arm == "full_context"
-        self._recent_user_notes: list[str] = []
         self.turn_counter = 0
-        self._turns_since_sleep = 0
-        self._last_activity_ts = time.monotonic()
-        self._bg_sleep_thread: Optional[threading.Thread] = None
-        self.last_auto_sleep: Optional[dict[str, Any]] = None
+
+    @property
+    def cur_day(self) -> int:
+        if self._native_sess is not None:
+            return int(self._native_sess.cur_day)
+        return self._cur_day
+
+    @property
+    def last_auto_sleep(self) -> Optional[dict[str, Any]]:
+        if self._native_sess is not None:
+            r = self._native_sess.last_auto_sleep
+            return _sleep_result_to_dict(r) if r is not None else None
+        return None
 
     @classmethod
     def from_config(
@@ -225,22 +264,6 @@ class MemKernelSession:
         )
 
     # ---------------------------------------------------------------- Prompt assembly
-    def _format_profile_block(self) -> str:
-        if self.store is None:
-            return ""
-        prof = self.store.build_profile_sections(
-            max_user_items=self.cfg.profile_max_user,
-            max_ai_items=self.cfg.profile_max_ai,
-        )
-        parts: list[str] = []
-        if prof["user_core"]:
-            parts.append("User Core:\n" + "\n".join(f"- {x}" for x in prof["user_core"]))
-        if prof["assistant_identity"]:
-            parts.append("Assistant Identity:\n" + "\n".join(f"- {x}" for x in prof["assistant_identity"]))
-        if prof["style_focus"]:
-            parts.append("Style & Active Focus:\n- " + prof["style_focus"])
-        return ("<profile>\n" + "\n\n".join(parts) + "\n</profile>") if parts else ""
-
     def _resolve_persona_prompt(self) -> str:
         if self.cfg.persona_prompt_file:
             p = Path(self.cfg.persona_prompt_file)
@@ -250,15 +273,21 @@ class MemKernelSession:
                     return txt
         return (self.cfg.persona_prompt or DEFAULT_PERSONA_PROMPT).strip()
 
+    def _format_profile_block(self) -> str:
+        if self.store is None:
+            return ""
+        prof = self.store._native.build_profile_sections(
+            int(self.cfg.profile_max_user),
+            int(self.cfg.profile_max_ai),
+        )
+        return str(_N.format_profile_block(prof))
+
     def _build_system_prompt(self) -> str:
-        persona = self._resolve_persona_prompt()
-        blocks = [f"{persona}\n{KERNEL_PROTOCOL_SYS}"]
-        if self.cfg.caller_system.strip():
-            blocks.append(self.cfg.caller_system.strip())
-        prof = self._format_profile_block()
-        if prof:
-            blocks.append(prof)
-        return "\n\n".join(blocks)
+        return str(_N.build_system_prompt(
+            self._resolve_persona_prompt(),
+            str(self.cfg.caller_system or ""),
+            self._format_profile_block(),
+        ))
 
     @staticmethod
     def _format_recalled_block(hits: Sequence[dict[str, Any]]) -> str:
@@ -272,15 +301,12 @@ class MemKernelSession:
         return "<recalled_memory>\n" + "\n".join(lines) + "\n</recalled_memory>"
 
     def _format_turn_user_content(self, user: str, tool: str = "", recalled_block: str = "") -> str:
-        parts = []
-        if recalled_block:
-            parts.append(recalled_block)
-        if user:
-            parts.append(user)
-        if tool:
-            safe_t = C.neutralize_xml(tool)[: self.cfg.full_context_max_tool_chars]
-            parts.append(f"<tool_response>\n{safe_t}\n</tool_response>")
-        return "\n\n".join(parts)
+        return str(_N.format_turn_user_content(
+            str(user or ""),
+            str(tool or ""),
+            str(recalled_block or ""),
+            int(self.cfg.full_context_max_tool_chars),
+        ))
 
     def _build_messages(
         self,
@@ -309,80 +335,14 @@ class MemKernelSession:
         msgs.append({"role": "user", "content": self._format_turn_user_content(user, tool=tool, recalled_block=rec_block)})
         return msgs
 
-    # ---------------------------------------------------------------- Ingestion, auto-sleep & day rollover
-    def _flush_pending(self, force: bool = False) -> Optional[dict[str, Any]]:
-        if not self.pending_flush:
-            return None
-        if self.cfg.arm == "memkernel":
-            assert self.store is not None and self.updater is not None
-            chunk = max(1, self.updater.cfg.evict_chunk)
-            if not force and len(self.pending_flush) < chunk:
-                return None
-            batch = list(self.pending_flush)
-            self.pending_flush.clear()
-            res = self.updater.process(self.store, batch, session_id=self.session_id, prev_turns=self._prev_flushed)
-            self._prev_flushed = batch[-2:]
-            return res
-        if self.cfg.arm == "lru_rag":
-            assert self.lru is not None
-            for t in self.pending_flush:
-                txt = t.user + (f"\n[A] {t.assistant}" if t.assistant else "") + (f"\n[T] {t.tool}" if t.tool else "")
-                self.lru.add(txt, day=t.day)
-            self.pending_flush.clear()
-            return {"n_ops": 1}
-        self.pending_flush.clear()
-        return None
+    # ---------------------------------------------------------------- Async ingestion, sleep & day rollover
+    def drain(self) -> None:
+        """Wait for all queued background C++ extraction & sleep jobs to finish."""
+        if self._native_sess is not None:
+            self._native_sess.drain()
 
-    def _should_auto_sleep(self) -> bool:
-        if (not self.cfg.auto_sleep_enabled) or self.cfg.arm != "memkernel" or self.store is None:
-            return False
-        if self.cfg.auto_sleep_min_turns > 0:
-            if self._turns_since_sleep >= self.cfg.auto_sleep_min_turns and self.store.pressure() >= self.cfg.auto_sleep_pressure:
-                return True
-        if self.cfg.auto_sleep_idle_seconds > 0 and self._turns_since_sleep > 0:
-            if (time.monotonic() - self._last_activity_ts) >= self.cfg.auto_sleep_idle_seconds:
-                return True
-        return False
-
-    def _run_auto_sleep(self) -> Optional[dict[str, Any]]:
-        if not self._should_auto_sleep():
-            return None
-        if self.cfg.auto_sleep_async:
-            if self._bg_sleep_thread is not None and self._bg_sleep_thread.is_alive():
-                return None
-
-            def _worker():
-                with self._lock:
-                    self.last_auto_sleep = self.sleep_now(advance_day=True, flush_window=False)
-
-            self._bg_sleep_thread = threading.Thread(target=_worker, daemon=True)
-            self._bg_sleep_thread.start()
-            return {"scheduled_async": True}
-        rep = self.sleep_now(advance_day=True, flush_window=False)
-        self.last_auto_sleep = rep
-        return rep
-
-    def _push_turn(self, turn: O.Turn) -> Optional[dict[str, Any]]:
-        self.turn_counter += 1
-        self._turns_since_sleep += 1
-        if self.cfg.arm == "full_context":
-            self.all_turns.append(turn)
-        if turn.user:
-            self._recent_user_notes.append(turn.user)
-            if len(self._recent_user_notes) > 12:
-                self._recent_user_notes = self._recent_user_notes[-12:]
-        if self.cfg.window_k <= 0:
-            self.pending_flush.append(turn)
-            self._flush_pending(force=False)
-        else:
-            self.recent_turns.append(turn)
-            if len(self.recent_turns) > self.cfg.window_k:
-                evicted = self.recent_turns.pop(0)
-                self.pending_flush.append(evicted)
-                self._flush_pending(force=False)
-        rep = self._run_auto_sleep()
-        self._last_activity_ts = time.monotonic()
-        return rep
+    def pending_queue_size(self) -> int:
+        return int(self._native_sess.pending_queue_size()) if self._native_sess is not None else 0
 
     def ingest_turn(
         self,
@@ -393,63 +353,90 @@ class MemKernelSession:
         day: Optional[int] = None,
         sleep_on_day_change: bool = True,
     ) -> None:
+        """Enqueue a conversation turn into the background C++ write queue (non-blocking)."""
+        if self._native_sess is not None:
+            with self._lock:
+                self.turn_counter += 1
+                if day is not None and int(day) > self._cur_day:
+                    self._cur_day = int(day)
+                    self.recent_turns.clear()
+                if self.cfg.window_k > 0:
+                    self.recent_turns.append(O.Turn(day=self._cur_day, user=user or "", assistant=assistant or "", tool=tool or "", ref=self.turn_counter))
+                    if len(self.recent_turns) > self.cfg.window_k:
+                        self.recent_turns.pop(0)
+            self._native_sess.ingest_turn_async(
+                str(user or ""), str(assistant or ""), str(tool or ""),
+                None if day is None else int(day), bool(sleep_on_day_change),
+            )
+            return
+
         with self._lock:
-            if day is not None and int(day) > self.cur_day:
-                self.advance_day(int(day), consolidate=sleep_on_day_change)
-            t = O.Turn(day=self.cur_day, user=user or "", assistant=assistant or "", tool=tool or "", ref=self.turn_counter)
-            self._push_turn(t)
+            if day is not None and int(day) > self._cur_day:
+                self._cur_day = int(day)
+                self.recent_turns.clear()
+            t = O.Turn(day=self._cur_day, user=user or "", assistant=assistant or "", tool=tool or "", ref=self.turn_counter)
+            self.turn_counter += 1
+            if self.cfg.arm == "full_context":
+                self.all_turns.append(t)
+            if self.cfg.arm == "lru_rag" and self.lru is not None:
+                txt = t.user + (f"\n[A] {t.assistant}" if t.assistant else "") + (f"\n[T] {t.tool}" if t.tool else "")
+                self.lru.add(txt, day=t.day)
+            if self.cfg.window_k > 0:
+                self.recent_turns.append(t)
+                if len(self.recent_turns) > self.cfg.window_k:
+                    self.recent_turns.pop(0)
 
     def advance_day(self, next_day: Optional[int] = None, *, consolidate: bool = False) -> Optional[dict[str, Any]]:
-        """Advance calendar day; optionally defer LLM sleep consolidation to auto-sleep or end_session."""
+        if self._native_sess is not None:
+            with self._lock:
+                self.recent_turns.clear()
+            r = self._native_sess.advance_day(None if next_day is None else int(next_day), bool(consolidate))
+            self._cur_day = int(self._native_sess.cur_day)
+            return _sleep_result_to_dict(r) if r is not None else None
         with self._lock:
-            rep = None
-            if consolidate:
-                rep = self.sleep_now(advance_day=False, flush_window=True)
-            else:
-                if self.recent_turns:
-                    self.pending_flush.extend(self.recent_turns)
-                    self.recent_turns.clear()
-                self._flush_pending(force=False)
-            self.cur_day = (self.cur_day + 1) if next_day is None else max(self.cur_day + 1, int(next_day))
-            if self.store is not None:
-                self.store.advance_day(self.cur_day)
-            return rep
+            self.recent_turns.clear()
+            self._cur_day = (self._cur_day + 1) if next_day is None else max(self._cur_day + 1, int(next_day))
+            return None
 
     def sleep_now(self, *, advance_day: bool = True, flush_window: bool = False) -> dict[str, Any]:
-        """Run transactional consolidation immediately without clearing recent_turns unless flush_window=True."""
+        if self._native_sess is not None:
+            if flush_window:
+                with self._lock:
+                    self.recent_turns.clear()
+            r = self._native_sess.sleep_now(bool(advance_day), bool(flush_window))
+            self._cur_day = int(self._native_sess.cur_day)
+            return _sleep_result_to_dict(r)
         with self._lock:
-            if flush_window and self.recent_turns:
-                self.pending_flush.extend(self.recent_turns)
+            if flush_window:
                 self.recent_turns.clear()
-            self._flush_pending(force=True)
-            rep: dict[str, Any] = {"day": self.cur_day, "arm": self.cfg.arm}
-            if self.cfg.arm == "memkernel":
-                assert self.store is not None and self.sleeper is not None
-                rep = self.sleeper.sleep(
-                    self.store,
-                    day=self.cur_day,
-                    recent_user_notes=self._recent_user_notes,
-                    session_id=self.session_id,
-                )
-                rep.pop("lineage", None)
-            self._turns_since_sleep = 0
             if advance_day:
-                self.cur_day += 1
-                if self.store is not None:
-                    self.store.advance_day(self.cur_day)
-            return rep
+                self._cur_day += 1
+            return {"day": self._cur_day, "arm": self.cfg.arm}
 
     def end_day(self, next_day: Optional[int] = None) -> dict[str, Any]:
-        """Flush sliding window, run nightly sleep consolidation, and advance calendar day."""
+        if self._native_sess is not None:
+            with self._lock:
+                self.recent_turns.clear()
+            r = self._native_sess.end_day(None if next_day is None else int(next_day))
+            self._cur_day = int(self._native_sess.cur_day)
+            return _sleep_result_to_dict(r)
         with self._lock:
-            rep = self.sleep_now(advance_day=False, flush_window=True)
-            self.cur_day = (self.cur_day + 1) if next_day is None else max(self.cur_day + 1, int(next_day))
-            if self.store is not None:
-                self.store.advance_day(self.cur_day)
-            return rep
+            self.recent_turns.clear()
+            self._cur_day = (self._cur_day + 1) if next_day is None else max(self._cur_day + 1, int(next_day))
+            return {"day": self._cur_day, "arm": self.cfg.arm}
 
     def end_session(self) -> dict[str, Any]:
-        return self.end_day(next_day=self.cur_day)
+        if self._native_sess is not None:
+            with self._lock:
+                self.recent_turns.clear()
+            r = self._native_sess.end_session()
+            self._cur_day = int(self._native_sess.cur_day)
+            return _sleep_result_to_dict(r)
+        return self.end_day(next_day=self._cur_day)
+
+    def close(self) -> None:
+        if self._native_sess is not None:
+            self._native_sess.close()
 
     # ---------------------------------------------------------------- Ring-0 <-> Ring-3 Worker Syscalls
     def build_subagent_brief(
@@ -460,43 +447,37 @@ class MemKernelSession:
         max_recalled: int = 8,
         token_budget: Optional[int] = None,
     ) -> SubagentBrief:
-        """Syscall 1 (Kernel -> User-Space): package read-only constraints & recalled facts for a worker process.
-
-        Works across all arms (`memkernel`, `lru_rag`, `nomem`) so SWE-Bench-CL controlled-variable
-        experiments run the exact same external coding worker while swapping only the memory kernel.
-        """
-        with self._lock:
-            recs, trace = self._retrieve(task, record_hits=True, max_items=max_recalled, token_budget=token_budget)
-            sys_parts = []
-            if self.cfg.caller_system.strip():
-                sys_parts.append(self.cfg.caller_system.strip())
-            if include_profile:
-                prof = self._format_profile_block()
-                if prof:
-                    sys_parts.append(prof)
-            return SubagentBrief(
-                task=task,
-                system_constraints="\n\n".join(sys_parts),
-                recalled_context=self._format_recalled_block(recs),
-                recalled_items=recs,
-                trace=trace,
-            )
+        recs, trace = self._retrieve(task, record_hits=True, max_items=max_recalled, token_budget=token_budget)
+        sys_parts = []
+        if self.cfg.caller_system.strip():
+            sys_parts.append(self.cfg.caller_system.strip())
+        if include_profile:
+            prof = self._format_profile_block()
+            if prof:
+                sys_parts.append(prof)
+        return SubagentBrief(
+            task=task,
+            system_constraints="\n\n".join(sys_parts),
+            recalled_context=self._format_recalled_block(recs),
+            recalled_items=recs,
+            trace=trace,
+        )
 
     def ingest_subagent_report(self, task: str, report: str, *, day: Optional[int] = None) -> dict[str, Any]:
-        """Syscall 2 (User-Space -> Kernel): ingest a worker deliverable via isolated src=T (U > T > A protected)."""
-        with self._lock:
-            if day is not None and int(day) > self.cur_day:
-                self.advance_day(int(day), consolidate=False)
-            if self.cfg.arm == "lru_rag" and self.lru is not None:
-                self.lru.add(f"[Task] {task}\n{report}", day=self.cur_day)
-                return {"fact_ids": [1], "chunk_ids": [], "fabricated_rejected": 0}
-            if self.cfg.arm != "memkernel" or self.store is None or self.updater is None:
-                return {"fact_ids": [], "chunk_ids": [], "fabricated_rejected": 0}
-            t = O.Turn(day=self.cur_day, user=f"Subagent task: {task}", tool=report, ref=self.turn_counter)
-            prior = (self._prev_flushed + self.recent_turns)[-2:]
-            return self.updater.tool_ingestor.ingest(self.store, t, session_id=self.session_id, prior_context=prior)
+        if self._native_sess is not None:
+            r = self._native_sess.ingest_subagent_report(str(task), str(report), None if day is None else int(day))
+            self._cur_day = int(self._native_sess.cur_day)
+            return {
+                "fact_ids": [int(i) for i in r.fact_ids],
+                "chunk_ids": [int(i) for i in r.chunk_ids],
+                "fabricated_rejected": int(r.fabricated_rejected),
+            }
+        if self.cfg.arm == "lru_rag" and self.lru is not None:
+            self.lru.add(f"[Task] {task}\n{report}", day=self.cur_day)
+            return {"fact_ids": [1], "chunk_ids": [], "fabricated_rejected": 0}
+        return {"fact_ids": [], "chunk_ids": [], "fabricated_rejected": 0}
 
-    # ---------------------------------------------------------------- Online retrieval & reply
+    # ---------------------------------------------------------------- Non-blocking retrieval & reply
     def _retrieve(
         self,
         query: str,
@@ -505,8 +486,7 @@ class MemKernelSession:
         max_items: Optional[int] = None,
         token_budget: Optional[int] = None,
     ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-        if self.cfg.arm == "memkernel":
-            assert self.store is not None
+        if self.cfg.arm == "memkernel" and self.store is not None:
             cap_items = self.cfg.max_recalled_items if max_items is None else int(max_items)
             tok_bud = self.cfg.read_token_budget if token_budget is None else int(token_budget)
             hits, trace = self.store.read(
@@ -516,19 +496,19 @@ class MemKernelSession:
                 token_budget=tok_bud,
                 return_trace=True,
             )
+            raw_items = self.store.items
             recs = [
                 {
                     "item_id": h.item_id, "text": h.text, "src": h.src.name,
                     "owner": h.owner.name.lower(), "tier": h.tier.name.lower(),
-                    "day": h.day, "created": int(self.store.items["created"][h.item_id]),
+                    "day": h.day, "created": int(raw_items["created"][h.item_id]),
                     "n_tokens": h.n_tokens, "rerank_score": h.rerank_score,
                     "is_history": h.is_history, "superseded_day": h.superseded_day,
                 }
                 for h in hits
             ]
             return recs, trace
-        if self.cfg.arm == "lru_rag":
-            assert self.lru is not None
+        if self.cfg.arm == "lru_rag" and self.lru is not None:
             k = self.cfg.lru_top_k if max_items is None else int(max_items)
             bud = self.cfg.lru_token_budget if token_budget is None else int(token_budget)
             recs = self.lru.read(query, top_k=k, token_budget=bud, record_hits=record_hits)
@@ -548,15 +528,25 @@ class MemKernelSession:
         max_tokens: Optional[int] = None,
         record_hits: bool = True,
         tag: str = "chat",
+        on_delta: Optional[Callable[[str], None]] = None,
     ) -> ChatTurnResult:
-        with self._lock:
-            if day is not None and int(day) > self.cur_day:
-                self.end_day(int(day))
-            elif self.cfg.auto_sleep_enabled and self.cfg.auto_sleep_idle_seconds > 0:
-                self._run_auto_sleep()
+        """Convenience chat helper: non-blocking recall -> (streaming) LLM reply -> async write enqueue."""
+        if day is not None and int(day) > self.cur_day:
+            self.end_day(int(day))
 
-            recs, trace = self._retrieve(user, record_hits=record_hits)
-            msgs = self._build_messages(user, tool=tool, recalled_hits=recs, include_window=True)
+        recs, trace = self._retrieve(user, record_hits=record_hits)
+        msgs = self._build_messages(user, tool=tool, recalled_hits=recs, include_window=True)
+        if on_delta is not None and hasattr(self.llm, "chat_stream") and tools is None:
+            resp = self.llm.chat_stream(
+                msgs,
+                on_delta=on_delta,
+                model=model or self.cfg.model,
+                max_tokens=int(self.cfg.reply_max_tokens if max_tokens is None else max_tokens),
+                temperature=float(self.cfg.reply_temperature if temperature is None else temperature),
+                session_id=self.session_id,
+                tag=tag,
+            )
+        else:
             resp = self.llm.chat(
                 msgs,
                 model=model or self.cfg.model,
@@ -567,26 +557,26 @@ class MemKernelSession:
                 session_id=self.session_id,
                 tag=tag,
             )
-            t = O.Turn(day=self.cur_day, user=user, assistant=resp.content, tool=tool, ref=self.turn_counter)
-            auto_rep = self._push_turn(t)
-            return ChatTurnResult(
-                reply=resp.content,
-                arm=self.cfg.arm,
-                model=resp.model,
-                tool_calls=resp.tool_calls,
-                recalled=recs,
-                trace=trace,
-                prompt_tokens=resp.prompt_tokens,
-                completion_tokens=resp.completion_tokens,
-                cached_tokens=resp.cached_tokens,
-                reasoning_tokens=resp.reasoning_tokens,
-                latency_ms=resp.latency_ms,
-                from_cache=resp.from_cache,
-                billing_source=resp.billing_source,
-                cost=resp.cost,
-                allowance_usd=resp.allowance_usd,
-                auto_sleep_report=auto_rep,
-            )
+
+        self.ingest_turn(user, assistant=resp.content, tool=tool)
+        return ChatTurnResult(
+            reply=resp.content,
+            arm=self.cfg.arm,
+            model=resp.model,
+            tool_calls=resp.tool_calls,
+            recalled=recs,
+            trace=trace,
+            prompt_tokens=resp.prompt_tokens,
+            completion_tokens=resp.completion_tokens,
+            cached_tokens=resp.cached_tokens,
+            reasoning_tokens=resp.reasoning_tokens,
+            latency_ms=resp.latency_ms,
+            from_cache=resp.from_cache,
+            billing_source=resp.billing_source,
+            cost=resp.cost,
+            allowance_usd=resp.allowance_usd,
+            auto_sleep_report=self.last_auto_sleep,
+        )
 
     def answer_probe(
         self,
@@ -598,67 +588,70 @@ class MemKernelSession:
         tag: str = "probe",
     ) -> ChatTurnResult:
         """Answer an evaluation probe without mutating memory or hit statistics."""
-        with self._lock:
-            recs, trace = self._retrieve(query, record_hits=False)
-            msgs = self._build_messages(query, recalled_hits=recs, include_window=False)
-            resp = self.llm.chat(
-                msgs,
-                model=model or self.cfg.model,
-                max_tokens=int(self.cfg.reply_max_tokens if max_tokens is None else max_tokens),
-                temperature=float(self.cfg.reply_temperature if temperature is None else temperature),
-                session_id=self.session_id,
-                tag=tag,
-            )
-            return ChatTurnResult(
-                reply=resp.content,
-                arm=self.cfg.arm,
-                model=resp.model,
-                tool_calls=resp.tool_calls,
-                recalled=recs,
-                trace=trace,
-                prompt_tokens=resp.prompt_tokens,
-                completion_tokens=resp.completion_tokens,
-                cached_tokens=resp.cached_tokens,
-                reasoning_tokens=resp.reasoning_tokens,
-                latency_ms=resp.latency_ms,
-                from_cache=resp.from_cache,
-                billing_source=resp.billing_source,
-                cost=resp.cost,
-                allowance_usd=resp.allowance_usd,
-            )
+        recs, trace = self._retrieve(query, record_hits=False)
+        msgs = self._build_messages(query, recalled_hits=recs, include_window=False)
+        resp = self.llm.chat(
+            msgs,
+            model=model or self.cfg.model,
+            max_tokens=int(self.cfg.reply_max_tokens if max_tokens is None else max_tokens),
+            temperature=float(self.cfg.reply_temperature if temperature is None else temperature),
+            session_id=self.session_id,
+            tag=tag,
+        )
+        return ChatTurnResult(
+            reply=resp.content,
+            arm=self.cfg.arm,
+            model=resp.model,
+            tool_calls=resp.tool_calls,
+            recalled=recs,
+            trace=trace,
+            prompt_tokens=resp.prompt_tokens,
+            completion_tokens=resp.completion_tokens,
+            cached_tokens=resp.cached_tokens,
+            reasoning_tokens=resp.reasoning_tokens,
+            latency_ms=resp.latency_ms,
+            from_cache=resp.from_cache,
+            billing_source=resp.billing_source,
+            cost=resp.cost,
+            allowance_usd=resp.allowance_usd,
+        )
 
     def save(self, path: Path | str) -> None:
-        if self.store is not None:
+        if self._native_sess is not None:
+            self._native_sess.save(str(path))
+        elif self.store is not None:
             self.store.save(path)
 
     def load(self, path: Path | str) -> None:
-        if self.store is not None:
+        if self._native_sess is not None:
+            self._native_sess.load(str(path))
+            self._cur_day = int(self._native_sess.cur_day)
+        elif self.store is not None:
             self.store.load(path)
 
     def inspect_state(self) -> dict[str, Any]:
-        with self._lock:
-            base: dict[str, Any] = {
-                "arm": self.cfg.arm,
-                "day": self.cur_day,
-                "turns": self.turn_counter,
-                "turns_since_sleep": self._turns_since_sleep,
-                "recent_window": len(self.recent_turns),
-                "window_k": self.cfg.window_k,
-                "pending_flush": len(self.pending_flush),
-                "auto_sleep": {
-                    "enabled": self.cfg.auto_sleep_enabled,
-                    "min_turns": self.cfg.auto_sleep_min_turns,
-                    "pressure": self.cfg.auto_sleep_pressure,
-                },
-            }
-            if self.store is not None:
-                base["usage"] = self.store.usage_report()
-                base["profile"] = self.store.build_profile_sections(
-                    max_user_items=self.cfg.profile_max_user,
-                    max_ai_items=self.cfg.profile_max_ai,
-                )
-                base["active_items"] = self.store.active_items()
-                base["dirty_clusters"] = len(self.store.dirty_canonical_clusters())
-            elif self.lru is not None:
-                base["usage"] = {"used_bytes": self.lru.used_bytes, "capacity_bytes": self.lru.capacity_bytes, "entries": len(self.lru.entries)}
-            return base
+        base: dict[str, Any] = {
+            "arm": self.cfg.arm,
+            "day": self.cur_day,
+            "turns": self.turn_counter,
+            "turns_since_sleep": int(self._native_sess.turns_since_sleep) if self._native_sess is not None else 0,
+            "recent_window": len(self.recent_turns),
+            "window_k": self.cfg.window_k,
+            "pending_flush": self.pending_queue_size(),
+            "auto_sleep": {
+                "enabled": self.cfg.auto_sleep_enabled,
+                "min_turns": self.cfg.auto_sleep_min_turns,
+                "pressure": self.cfg.auto_sleep_pressure,
+            },
+        }
+        if self.store is not None:
+            base["usage"] = self.store.usage_report()
+            base["profile"] = self.store.build_profile_sections(
+                max_user_items=self.cfg.profile_max_user,
+                max_ai_items=self.cfg.profile_max_ai,
+            )
+            base["active_items"] = self.store.active_items()
+            base["dirty_clusters"] = len(self.store.dirty_canonical_clusters())
+        elif self.lru is not None:
+            base["usage"] = {"used_bytes": self.lru.used_bytes, "capacity_bytes": self.lru.capacity_bytes, "entries": len(self.lru.entries)}
+        return base

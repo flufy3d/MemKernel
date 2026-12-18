@@ -83,8 +83,9 @@ def test_auto_sleep_triggers_on_turns_and_pressure():
     assert sess.cur_day == 1
     sess.chat("t1")
     sess.chat("t2")
-    r3 = sess.chat("t3")
-    assert r3.auto_sleep_report is not None
+    sess.chat("t3")
+    sess.drain()
+    assert sess.last_auto_sleep is not None
     assert sess.cur_day == 2
 
 

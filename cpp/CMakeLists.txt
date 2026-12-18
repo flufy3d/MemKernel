@@ -21,6 +21,9 @@ add_library(memkernel SHARED
     src/mk_text.cpp
     src/mk_npz.cpp
     src/mk_store.cpp
+    src/mk_llm.cpp
+    src/mk_ops.cpp
+    src/mk_session.cpp
     src/mk_capi.cpp
     "${LLAMA_CPP_DIR}/vendor/hash/sha256/sha256.c"
 )
@@ -73,6 +76,7 @@ find_package(nanobind CONFIG REQUIRED)
 nanobind_add_module(_native
     bindings/py_memkernel.cpp
 )
+target_include_directories(_native PRIVATE "${LLAMA_CPP_DIR}/vendor")
 target_link_libraries(_native PRIVATE memkernel)
 set_target_properties(_native PROPERTIES
     BUILD_RPATH "$ORIGIN:${LLAMA_BIN_DIR}:${CMAKE_CURRENT_BINARY_DIR}"

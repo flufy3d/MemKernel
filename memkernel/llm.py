@@ -1,36 +1,24 @@
-"""Pluggable LLM backends for MemKernel.
+"""Thin Python wrapper over native C++ OpenAI-compatible LLM client (`libmemkernel`).
 
-Supports ANY OpenAI-compatible endpoint (OpenAI, DeepSeek, OpenRouter, llama.cpp server, vLLM,
-OpenCode Go) with zero third-party SDK dependencies,
-optional disk caching, sanitized JSONL audit logging, and strict/fallback JSON parsing.
+All HTTP/HTTPS transport (`libcurl`), retries/backoff, SSE streaming, OpenCode Go billing
+circuit breaker, SHA-256 disk caching, and JSONL audit logging run in C++ (`cpp/src/mk_llm.cpp`).
 """
 from __future__ import annotations
 
 import hashlib
 import json
-import os
-import random
-import threading
-import time
-import urllib.error
-import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from . import common as C
+from . import _native as _N
 from .config import LLMConfig
 
 OPENCODE_GO_BASE = "https://opencode.ai/inference/go"
 ALLOWED_GO_BILLING_SOURCES = ("go", "go-plus")
 
-
-class BillingViolationError(RuntimeError):
-    """Raised when OpenCode Go subscription circuit breaker detects non-subscription billing."""
-
-
-class LLMRequestError(RuntimeError):
-    """Unrecoverable LLM request error."""
+BillingViolationError = _N.BillingViolationError
+LLMRequestError = _N.LLMRequestError
 
 
 @dataclass
@@ -87,6 +75,25 @@ class LLMResponse:
         )
 
 
+def _from_native_resp(r: _N.LLMResponse) -> LLMResponse:
+    return LLMResponse(
+        content=str(r.content),
+        model=str(r.model),
+        finish_reason=str(r.finish_reason),
+        tool_calls=json.loads(r.tool_calls_json) if r.tool_calls_json else [],
+        prompt_tokens=int(r.prompt_tokens),
+        completion_tokens=int(r.completion_tokens),
+        reasoning_tokens=int(r.reasoning_tokens),
+        cached_tokens=int(r.cached_tokens),
+        billing_source=str(r.billing_source),
+        cost=float(r.cost),
+        allowance_usd=float(r.allowance_usd),
+        latency_ms=float(r.latency_ms),
+        from_cache=bool(r.from_cache),
+        raw_usage=json.loads(r.raw_usage_json) if r.raw_usage_json else {},
+    )
+
+
 def _extract_json_object(text: str) -> Optional[dict]:
     """Parse a JSON dict cleanly, tolerating fenced markdown blocks without regex."""
     s = (text or "").strip()
@@ -109,22 +116,13 @@ def _extract_json_object(text: str) -> Optional[dict]:
 
 
 def verify_go_billing(usage: dict) -> tuple[str, float, float]:
-    """Assert OpenCode Go subscription billing metadata; trip circuit breaker on violation."""
-    oc = usage.get("opencode") if isinstance(usage, dict) else None
-    if not isinstance(oc, dict):
-        raise BillingViolationError(f"missing usage.opencode metadata: {usage}")
-    src = str(oc.get("billing_source", ""))
-    cost = float(oc.get("cost", usage.get("cost", -1.0)))
-    allowance = float(oc.get("allowance", oc.get("allowance_usd", oc.get("usage_usd", 0.0))) or 0.0)
-    if src not in ALLOWED_GO_BILLING_SOURCES or cost != 0.0:
-        raise BillingViolationError(
-            f"OpenCode Go circuit breaker tripped: billing_source={src!r}, cost={cost!r}"
-        )
-    return src, cost, allowance
+    """Assert OpenCode Go subscription billing metadata via native C++ circuit breaker."""
+    src, cost, allow = _N.verify_go_billing_json(json.dumps(usage if isinstance(usage, dict) else {}))
+    return str(src), float(cost), float(allow)
 
 
 class OpenAICompatibleClient:
-    """Universal OpenAI-compatible Chat Completions client (cloud APIs & local servers)."""
+    """Thin wrapper over native C++ `mk::LLMClient` (HTTPS, cache, audit, Go billing guard, streaming)."""
 
     def __init__(
         self,
@@ -146,50 +144,40 @@ class OpenAICompatibleClient:
         default_session_id: str = "memkernel-default",
         usage_url: Optional[str] = None,
         enforce_go_billing: bool = False,
+        override_fn: Optional[Callable] = None,
     ):
-        base = base_url.rstrip("/")
-        self.base_url = base
-        self.chat_url = base if base.endswith("/chat/completions") else f"{base}/chat/completions"
-        self.usage_url = usage_url
-        self.enforce_go_billing = bool(enforce_go_billing)
-        if self.enforce_go_billing:
-            if not self.chat_url.startswith(OPENCODE_GO_BASE + "/"):
-                raise BillingViolationError(f"refusing non-Go chat endpoint: {self.chat_url}")
-            if self.usage_url and not self.usage_url.startswith(OPENCODE_GO_BASE + "/"):
-                raise BillingViolationError(f"refusing non-Go usage endpoint: {self.usage_url}")
-
+        self.base_url = base_url.rstrip("/")
         self.model = model
-        self._explicit_key = api_key
-        self.api_key_env = api_key_env
         self.reasoning_effort = reasoning_effort
         self.json_schema_mode = json_schema_mode
-        self.extra_headers = dict(extra_headers or {})
-        self.user_agent = user_agent
         self.cache_dir = Path(cache_dir) if cache_dir else None
         self.audit_path = Path(audit_path) if audit_path else None
         self.use_cache = bool(use_cache)
-        self.timeout_s = float(timeout_s)
-        self.max_retries = int(max_retries)
-        self.min_interval_s = float(min_interval_s)
-        self.default_session_id = default_session_id
+        self.enforce_go_billing = bool(enforce_go_billing)
+        self.usage_url = usage_url
 
-        self._lock = threading.RLock()
-        self._last_req_ts = 0.0
-        self.n_live_calls = 0
-        self.n_cache_hits = 0
-        self.total_prompt_tokens = 0
-        self.total_completion_tokens = 0
-        self.total_reasoning_tokens = 0
-        self.total_cached_tokens = 0
-        self.total_allowance_usd = 0.0
-        self.total_cost_usd = 0.0
-        self.live_latencies_ms: list[float] = []
+        nc = _N.LLMConfig()
+        nc.base_url = self.base_url
+        nc.model = model
+        nc.api_key = "" if api_key is None else str(api_key)
+        nc.api_key_env = api_key_env
+        if reasoning_effort is not None:
+            nc.reasoning_effort = str(reasoning_effort)
+        nc.json_schema_mode = json_schema_mode
+        nc.extra_headers = dict(extra_headers or {})
+        nc.user_agent = user_agent
+        nc.cache_dir = "" if cache_dir is None else str(cache_dir)
+        nc.audit_path = "" if audit_path is None else str(audit_path)
+        nc.use_cache = bool(use_cache)
+        nc.timeout_s = float(timeout_s)
+        nc.max_retries = int(max_retries)
+        nc.min_interval_s = float(min_interval_s)
+        nc.default_session_id = default_session_id
+        nc.usage_url = "" if usage_url is None else str(usage_url)
+        nc.enforce_go_billing = bool(enforce_go_billing)
 
-    def _get_api_key(self) -> str:
-        if self._explicit_key is not None:
-            return self._explicit_key
-        C.load_dotenv()
-        return os.environ.get(self.api_key_env, "").strip()
+        self._native = _N.LLMClient(nc, override_fn=override_fn)
+        self.chat_url = str(self._native.chat_url)
 
     @staticmethod
     def _cache_key(payload: dict) -> str:
@@ -202,88 +190,8 @@ class OpenAICompatibleClient:
         safe_m = model.replace("/", "_").replace(":", "_")
         return self.cache_dir / safe_m / f"{key[:2]}" / f"{key}.json"
 
-    def _headers(self, session_id: Optional[str] = None) -> dict[str, str]:
-        h = {"Content-Type": "application/json", "User-Agent": self.user_agent}
-        key = self._get_api_key()
-        if key:
-            h["Authorization"] = f"Bearer {key}"
-        h.update(self.extra_headers)
-        sid = session_id or self.default_session_id
-        if sid and self.enforce_go_billing:
-            h["x-opencode-session"] = sid
-        return h
-
-    def _http_json(self, url: str, payload: Optional[dict] = None, session_id: Optional[str] = None) -> dict:
-        data = None if payload is None else json.dumps(payload, ensure_ascii=False).encode("utf-8")
-        method = "GET" if payload is None else "POST"
-        last_err: Optional[Exception] = None
-
-        for attempt in range(self.max_retries + 1):
-            with self._lock:
-                wait = self.min_interval_s - (time.monotonic() - self._last_req_ts)
-                if wait > 0:
-                    time.sleep(wait)
-                self._last_req_ts = time.monotonic()
-
-            req = urllib.request.Request(url, data=data, headers=self._headers(session_id), method=method)
-            try:
-                with urllib.request.urlopen(req, timeout=self.timeout_s) as resp:
-                    raw = resp.read().decode("utf-8")
-                return json.loads(raw)
-            except urllib.error.HTTPError as e:
-                body = ""
-                try:
-                    body = e.read().decode("utf-8", errors="replace")[:500]
-                except Exception:
-                    pass
-                code = e.code
-                if code in (429, 500, 502, 503, 504) and attempt < self.max_retries:
-                    retry_after = e.headers.get("Retry-After") if e.headers else None
-                    sleep_s = (
-                        float(retry_after)
-                        if (retry_after and retry_after.isdigit())
-                        else min(20.0, (1.5 ** attempt) + random.uniform(0.1, 0.5))
-                    )
-                    time.sleep(sleep_s)
-                    last_err = e
-                    continue
-                raise LLMRequestError(f"HTTP {code} from {url}: {body}") from e
-            except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as e:
-                if attempt < self.max_retries:
-                    time.sleep(min(15.0, (1.5 ** attempt) + random.uniform(0.1, 0.4)))
-                    last_err = e
-                    continue
-                raise LLMRequestError(f"request error for {url}: {e}") from e
-        raise LLMRequestError(f"exhausted retries for {url}: {last_err}")
-
     def get_usage(self) -> dict:
-        if not self.usage_url:
-            return {"stats": self.stats()}
-        return self._http_json(self.usage_url, payload=None, session_id=None)
-
-    def _record_audit(self, resp: LLMResponse, session_id: str, tag: str) -> None:
-        if self.audit_path is None:
-            return
-        row = {
-            "ts": C.now(),
-            "tag": tag,
-            "model": resp.model,
-            "session_id": session_id,
-            "from_cache": resp.from_cache,
-            "latency_ms": round(resp.latency_ms, 1),
-            "finish_reason": resp.finish_reason,
-            "prompt_tokens": resp.prompt_tokens,
-            "completion_tokens": resp.completion_tokens,
-            "reasoning_tokens": resp.reasoning_tokens,
-            "cached_tokens": resp.cached_tokens,
-            "billing_source": resp.billing_source,
-            "cost": resp.cost,
-            "allowance_usd": round(resp.allowance_usd, 6),
-        }
-        try:
-            C.append_jsonl(self.audit_path, row)
-        except Exception:
-            pass
+        return json.loads(self._native.get_usage_json())
 
     def chat(
         self,
@@ -300,92 +208,52 @@ class OpenAICompatibleClient:
         use_cache: Optional[bool] = None,
         tag: str = "",
     ) -> LLMResponse:
-        m = model or self.model
-        sid = session_id or self.default_session_id
-        payload: dict[str, Any] = {
-            "model": m,
-            "messages": messages,
-            "max_tokens": int(max_tokens),
-            "temperature": float(temperature),
-        }
-        eff = self.reasoning_effort if reasoning_effort is None else reasoning_effort
-        if eff is not None:
-            payload["reasoning_effort"] = eff
-        if response_format is not None:
-            payload["response_format"] = response_format
-        if tools is not None:
-            payload["tools"] = tools
-        if tool_choice is not None:
-            payload["tool_choice"] = tool_choice
+        opts = _N.ChatRequestOptions()
+        if model:
+            opts.model = str(model)
+        opts.max_tokens = int(max_tokens)
+        opts.temperature = float(temperature)
+        if session_id:
+            opts.session_id = str(session_id)
+        if reasoning_effort is not None:
+            opts.reasoning_effort = str(reasoning_effort)
+        if use_cache is not None:
+            opts.use_cache = bool(use_cache)
+        opts.tag = str(tag)
 
-        cache_on = self.use_cache if use_cache is None else bool(use_cache)
-        cfile = self._cache_file(m, self._cache_key(payload)) if cache_on else None
-        if cfile is not None and cfile.exists():
-            cached = json.loads(cfile.read_text(encoding="utf-8"))
-            resp = LLMResponse.from_cache_dict(cached)
-            with self._lock:
-                self.n_cache_hits += 1
-            self._record_audit(resp, sid, tag)
-            return resp
-
-        t0 = time.perf_counter()
-        raw = self._http_json(self.chat_url, payload=payload, session_id=sid)
-        lat_ms = (time.perf_counter() - t0) * 1000.0
-
-        usage = raw.get("usage") or {}
-        if self.enforce_go_billing:
-            billing_src, cost, allowance = verify_go_billing(usage)
-        else:
-            billing_src = str((usage.get("opencode") or {}).get("billing_source", "standard"))
-            cost = float(usage.get("cost", 0.0) or 0.0)
-            allowance = 0.0
-
-        choices = raw.get("choices") or []
-        if not choices:
-            raise LLMRequestError(f"empty choices in LLM response: {raw}")
-        ch0 = choices[0]
-        msg = ch0.get("message") or {}
-        content = msg.get("content") or ""
-        finish = str(ch0.get("finish_reason") or "stop")
-        tool_calls = list(msg.get("tool_calls") or [])
-
-        p_det = usage.get("prompt_tokens_details") or {}
-        c_det = usage.get("completion_tokens_details") or {}
-        resp = LLMResponse(
-            content=content,
-            model=str(raw.get("model") or m),
-            finish_reason=finish,
-            tool_calls=tool_calls,
-            prompt_tokens=int(usage.get("prompt_tokens") or 0),
-            completion_tokens=int(usage.get("completion_tokens") or 0),
-            reasoning_tokens=int(c_det.get("reasoning_tokens") or 0),
-            cached_tokens=int(p_det.get("cached_tokens") or 0),
-            billing_source=billing_src,
-            cost=cost,
-            allowance_usd=allowance,
-            latency_ms=lat_ms,
-            from_cache=False,
-            raw_usage=usage,
+        r = self._native.chat_json_str(
+            json.dumps(messages, ensure_ascii=False),
+            opts,
+            json.dumps(response_format, ensure_ascii=False) if response_format is not None else "",
+            json.dumps(tools, ensure_ascii=False) if tools is not None else "",
+            json.dumps(tool_choice, ensure_ascii=False) if tool_choice is not None else "",
         )
+        return _from_native_resp(r)
 
-        with self._lock:
-            self.n_live_calls += 1
-            self.total_prompt_tokens += resp.prompt_tokens
-            self.total_completion_tokens += resp.completion_tokens
-            self.total_reasoning_tokens += resp.reasoning_tokens
-            self.total_cached_tokens += resp.cached_tokens
-            self.total_allowance_usd += resp.allowance_usd
-            self.total_cost_usd += resp.cost
-            self.live_latencies_ms.append(lat_ms)
-
-        if cfile is not None and finish != "length":
-            cfile.parent.mkdir(parents=True, exist_ok=True)
-            tmp = cfile.with_suffix(".tmp")
-            tmp.write_text(json.dumps(resp.to_cache_dict(), ensure_ascii=False), encoding="utf-8")
-            tmp.replace(cfile)
-
-        self._record_audit(resp, sid, tag)
-        return resp
+    def chat_stream(
+        self,
+        messages: list[dict[str, Any]],
+        on_delta: Optional[Callable[[str], None]] = None,
+        *,
+        model: Optional[str] = None,
+        max_tokens: int = 512,
+        temperature: float = 0.0,
+        session_id: Optional[str] = None,
+        use_cache: Optional[bool] = None,
+        tag: str = "",
+    ) -> LLMResponse:
+        opts = _N.ChatRequestOptions()
+        if model:
+            opts.model = str(model)
+        opts.max_tokens = int(max_tokens)
+        opts.temperature = float(temperature)
+        if session_id:
+            opts.session_id = str(session_id)
+        if use_cache is not None:
+            opts.use_cache = bool(use_cache)
+        opts.tag = str(tag)
+        r = self._native.chat_stream(json.dumps(messages, ensure_ascii=False), on_delta, opts)
+        return _from_native_resp(r)
 
     def chat_json(
         self,
@@ -400,54 +268,34 @@ class OpenAICompatibleClient:
         use_cache: Optional[bool] = None,
         tag: str = "json_op",
     ) -> tuple[Optional[dict], LLMResponse]:
-        """Request structured JSON respecting json_schema_mode (strict | json_object | prompt)."""
-        mode = (self.json_schema_mode or "strict").lower()
-        rf: Optional[dict] = None
-        req_msgs = list(messages)
-        if mode == "strict":
-            rf = {
-                "type": "json_schema",
-                "json_schema": {"name": schema_name, "strict": True, "schema": schema},
-            }
-        elif mode == "json_object":
-            rf = {"type": "json_object"}
-        else:
-            rf = None
-            if req_msgs:
-                req_msgs = list(req_msgs)
-                req_msgs[-1] = {
-                    **req_msgs[-1],
-                    "content": str(req_msgs[-1].get("content", "")) + "\n\nRespond ONLY with a valid JSON object.",
-                }
-
-        resp = self.chat(
-            req_msgs,
-            model=model,
-            max_tokens=max_tokens,
-            temperature=temperature,
-            response_format=rf,
-            session_id=session_id,
-            use_cache=use_cache,
-            tag=tag,
+        opts = _N.ChatRequestOptions()
+        if model:
+            opts.model = str(model)
+        opts.max_tokens = int(max_tokens)
+        opts.temperature = float(temperature)
+        if session_id:
+            opts.session_id = str(session_id)
+        if use_cache is not None:
+            opts.use_cache = bool(use_cache)
+        opts.tag = str(tag)
+        obj_str, resp = self._native.chat_structured(
+            json.dumps(messages, ensure_ascii=False),
+            str(schema_name),
+            json.dumps(schema, ensure_ascii=False),
+            opts,
         )
-        if resp.finish_reason == "length" or not resp.content.strip():
-            return None, resp
-        return _extract_json_object(resp.content), resp
+        return (json.loads(obj_str) if obj_str is not None else None), _from_native_resp(resp)
 
     def stats(self) -> dict:
-        return {
-            "base_url": self.base_url,
-            "model": self.model,
-            "n_live_calls": self.n_live_calls,
-            "n_cache_hits": self.n_cache_hits,
-            "total_prompt_tokens": self.total_prompt_tokens,
-            "total_completion_tokens": self.total_completion_tokens,
-            "total_reasoning_tokens": self.total_reasoning_tokens,
-            "total_cached_tokens": self.total_cached_tokens,
-            "total_allowance_usd": round(self.total_allowance_usd, 6),
-            "total_cost_usd": round(self.total_cost_usd, 6),
-            "live_latency_ms": C.summarize(self.live_latencies_ms, nd=1),
-        }
+        return json.loads(self._native.stats_json())
+
+    @property
+    def n_live_calls(self) -> int:
+        return int(self.stats()["n_live_calls"])
+
+    @property
+    def n_cache_hits(self) -> int:
+        return int(self.stats()["n_cache_hits"])
 
 
 class OpenCodeGoClient(OpenAICompatibleClient):
@@ -476,7 +324,7 @@ class OpenCodeGoClient(OpenAICompatibleClient):
 
 
 class MockLLMBackend:
-    """Deterministic pure-CPU test double for CI and offline development."""
+    """Deterministic pure-CPU test double backed by native `_N.LLMClient` override callback."""
 
     def __init__(
         self,
@@ -490,6 +338,49 @@ class MockLLMBackend:
         self.calls: list[dict] = []
         self.n_live_calls = 0
         self.n_cache_hits = 0
+
+        nc = _N.LLMConfig()
+        nc.provider = "mock"
+        nc.base_url = "http://127.0.0.1:1/mock"
+        nc.model = model
+        nc.use_cache = False
+        nc.audit_path = ""
+        self._native = _N.LLMClient(nc, override_fn=self._native_override)
+
+    def _native_override(self, payload_str: str, cache_key: str, tag: str) -> _N.LLMResponse:
+        _ = cache_key
+        p = json.loads(payload_str)
+        msgs = p.get("messages") or []
+        kw: dict[str, Any] = {
+            "model": p.get("model") or self.model,
+            "max_tokens": p.get("max_tokens", 512),
+            "temperature": p.get("temperature", 0.0),
+            "tag": tag,
+        }
+        rf = p.get("response_format")
+        if isinstance(rf, dict) and isinstance(rf.get("json_schema"), dict):
+            kw["schema_name"] = rf["json_schema"].get("name", "")
+            kw["schema"] = rf["json_schema"].get("schema", {})
+        if "tools" in p:
+            kw["tools"] = p["tools"]
+        if "tool_choice" in p:
+            kw["tool_choice"] = p["tool_choice"]
+
+        r = self.chat(msgs, **kw)
+        nr = _N.LLMResponse()
+        nr.content = r.content
+        nr.model = r.model
+        nr.finish_reason = r.finish_reason
+        nr.prompt_tokens = r.prompt_tokens
+        nr.completion_tokens = r.completion_tokens
+        nr.reasoning_tokens = r.reasoning_tokens
+        nr.cached_tokens = r.cached_tokens
+        nr.billing_source = r.billing_source
+        nr.cost = r.cost
+        nr.allowance_usd = r.allowance_usd
+        nr.latency_ms = r.latency_ms
+        nr.from_cache = r.from_cache
+        return nr
 
     def chat(self, messages: list[dict], **kwargs) -> LLMResponse:
         self.calls.append({"messages": messages, **kwargs})
@@ -515,6 +406,12 @@ class MockLLMBackend:
             cost=0.0,
             latency_ms=1.0,
         )
+
+    def chat_stream(self, messages: list[dict], on_delta: Optional[Callable[[str], None]] = None, **kwargs) -> LLMResponse:
+        resp = self.chat(messages, **kwargs)
+        if on_delta is not None and resp.content:
+            on_delta(resp.content)
+        return resp
 
     def chat_json(self, messages: list[dict], schema_name: str, schema: dict, **kwargs) -> tuple[Optional[dict], LLMResponse]:
         resp = self.chat(messages, schema_name=schema_name, schema=schema, **kwargs)

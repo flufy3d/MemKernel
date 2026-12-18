@@ -188,10 +188,9 @@ void quantize_int8(const float * src, int32_t dim, int8_t * dst, uint16_t * out_
         if (a > scale) scale = a;
     }
     if (scale == 0.0f) scale = 1.0f;
-    float inv = 127.0f / scale;
     for (int32_t i = 0; i < dim; ++i) {
-        // std::nearbyintf with default FE_TONEAREST matches numpy.rint (round-to-even)
-        float r = std::nearbyintf(src[i] * inv);
+        // Match NumPy `np.rint((v / scale) * 127.0)` rounding order & round-half-to-even exactly
+        float r = std::nearbyintf((src[i] / scale) * 127.0f);
         if (r < -127.0f) r = -127.0f;
         if (r > 127.0f) r = 127.0f;
         dst[i] = static_cast<int8_t>(r);

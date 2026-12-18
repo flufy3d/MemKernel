@@ -27,7 +27,9 @@ typedef enum mk_status {
     MK_ERR_TX_BUDGET      = -5,
     MK_ERR_IO             = -6,
     MK_ERR_BACKEND        = -7,
-    MK_ERR_INTERNAL       = -8
+    MK_ERR_INTERNAL       = -8,
+    MK_ERR_BILLING        = -9,
+    MK_ERR_LLM            = -10
 } mk_status_t;
 
 /* Thread-local human-readable description of the most recent error on this thread. */
@@ -330,6 +332,111 @@ MK_API mk_status_t mk_store_format_profile(
 
 /* Free heap strings returned by mk_store_usage_json / mk_store_read_item_text / mk_store_format_profile */
 MK_API void mk_string_free(char * s);
+
+/* ================================================================ Stage 3: LLM, Ops & Async Session */
+typedef struct mk_llm_config {
+    const char * provider;
+    const char * base_url;
+    const char * model;
+    const char * api_key;           /* NULL/empty -> read from api_key_env / .env */
+    const char * api_key_env;
+    const char * reasoning_effort;  /* NULL -> omitted */
+    const char * json_schema_mode;  /* "strict" | "json_object" | "prompt" */
+    const char * user_agent;
+    const char * cache_dir;         /* NULL/empty -> disable disk cache */
+    const char * audit_path;        /* NULL/empty -> disable audit log */
+    const char * default_session_id;
+    const char * usage_url;
+    double       timeout_s;
+    int32_t      max_retries;
+    double       min_interval_s;
+    bool         use_cache;
+    bool         enforce_go_billing;
+} mk_llm_config_t;
+
+typedef struct mk_ops_config {
+    int32_t      evict_chunk;
+    int32_t      k_ctx;
+    bool         include_core_in_ctx;
+    int32_t      extract_max_tokens;
+    bool         tool_extract_enabled;
+    int32_t      tool_extract_max_tokens;
+    bool         tool_fallback_raw;
+    bool         sleep_enabled;
+    int32_t      sleep_max_clusters;
+    int32_t      sleep_max_tokens;
+    bool         update_style_focus;
+    bool         provenance_check;
+    bool         provenance_fallback_episodic;
+    const char * model;             /* NULL -> use llm_config.model */
+} mk_ops_config_t;
+
+typedef struct mk_session_config {
+    const char * model;
+    const char * persona_prompt;
+    const char * caller_system;
+    const char * session_id;
+    int32_t      window_k;
+    int32_t      profile_max_user;
+    int32_t      profile_max_ai;
+    int32_t      max_recalled_items;
+    int32_t      read_token_budget;
+    int32_t      reply_max_tokens;
+    double       reply_temperature;
+    int32_t      full_context_max_tool_chars;
+    bool         auto_sleep_enabled;
+    int32_t      auto_sleep_min_turns;
+    double       auto_sleep_pressure;
+    double       auto_sleep_idle_seconds;
+} mk_session_config_t;
+
+MK_API mk_llm_config_t     mk_llm_config_default(void);
+MK_API mk_ops_config_t     mk_ops_config_default(void);
+MK_API mk_session_config_t mk_session_config_default(void);
+
+typedef struct mk_session mk_session_t;
+
+MK_API mk_status_t mk_session_create(
+    const mk_store_config_t * store_cfg,
+    const mk_model_provider_t * provider,
+    const mk_llm_config_t * llm_cfg,
+    const mk_ops_config_t * ops_cfg,
+    const mk_session_config_t * session_cfg,
+    mk_session_t ** out_session
+);
+
+MK_API void mk_session_destroy(mk_session_t * session);
+
+/* Non-blocking read path (never waits on background write/sleep queue). */
+MK_API mk_status_t mk_session_recall(
+    mk_session_t * session,
+    const char * query,
+    bool record_hits,
+    int32_t max_items,      /* <= 0 -> session config default */
+    int32_t token_budget,   /* <= 0 -> session config default */
+    mk_read_result_t * out_result
+);
+
+/* Non-blocking background write enqueue (returns immediately; worker executes extraction/sleep in FIFO order). */
+MK_API mk_status_t mk_session_ingest_turn(
+    mk_session_t * session,
+    const char * user_text,
+    const char * assistant_text,
+    const char * tool_text,
+    int32_t day,            /* <= 0 -> keep current day */
+    bool sleep_on_day_change
+);
+
+/* Wait until all queued background writes & sleeps finish. */
+MK_API mk_status_t mk_session_drain(mk_session_t * session);
+MK_API size_t      mk_session_pending_queue(const mk_session_t * session);
+
+MK_API mk_status_t mk_session_advance_day(mk_session_t * session, int32_t next_day, bool consolidate);
+MK_API mk_status_t mk_session_end_day(mk_session_t * session, int32_t next_day);
+MK_API mk_status_t mk_session_end_session(mk_session_t * session);
+MK_API mk_status_t mk_session_save(mk_session_t * session, const char * npz_path);
+MK_API mk_status_t mk_session_load(mk_session_t * session, const char * npz_path);
+MK_API mk_status_t mk_session_snapshot_hash(mk_session_t * session, char out_hex[65]);
 
 #ifdef __cplusplus
 }  /* extern "C" */

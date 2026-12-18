@@ -413,6 +413,21 @@ size_t utf8_codepoint_len(const std::string & text) {
     return count;
 }
 
+std::string utf8_slice_codepoints(const std::string & text, size_t max_cp) {
+    if (text.empty() || max_cp == 0) return "";
+    size_t cp = 0;
+    size_t i = 0;
+    const size_t n = text.size();
+    while (i < n && cp < max_cp) {
+        unsigned char c = static_cast<unsigned char>(text[i]);
+        size_t step = (c < 0x80u) ? 1 : ((c & 0xE0u) == 0xC0u ? 2 : ((c & 0xF0u) == 0xE0u ? 3 : 4));
+        if (i + step > n) break;
+        i += step;
+        ++cp;
+    }
+    return text.substr(0, i);
+}
+
 std::string sha256_hex(const std::vector<std::pair<const uint8_t *, size_t>> & chunks) {
     sha256_t ctx;
     sha256_init(&ctx);

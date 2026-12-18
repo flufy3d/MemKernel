@@ -162,6 +162,31 @@ int main(void) {
     CHECK(mk_store_verify_invariants(st) == MK_OK);
 
     mk_store_destroy(st);
+
+    /* Stage 3: pure-C11 Session lifecycle, non-blocking ingest_turn, recall & drain */
+    mk_llm_config_t lcfg = mk_llm_config_default();
+    lcfg.base_url = "http://127.0.0.1:1/never";
+    lcfg.api_key = "test-key";
+    lcfg.use_cache = false;
+    lcfg.enforce_go_billing = false;
+    mk_ops_config_t ocfg = mk_ops_config_default();
+    mk_session_config_t scfg = mk_session_config_default();
+    scfg.auto_sleep_enabled = false;
+
+    mk_session_t * sess = NULL;
+    CHECK(mk_session_create(&cfg, &prov, &lcfg, &ocfg, &scfg, &sess) == MK_OK);
+    CHECK(sess != NULL);
+    CHECK(mk_session_ingest_turn(sess, "hello from pure C11", "hi there", NULL, 1, false) == MK_OK);
+    mk_read_result_t sres;
+    CHECK(mk_session_recall(sess, "hello", false, 8, 256, &sres) == MK_OK);
+    mk_read_result_free(&sres);
+    CHECK(mk_session_drain(sess) == MK_OK);
+    CHECK(mk_session_pending_queue(sess) == 0);
+    char shash[65];
+    CHECK(mk_session_snapshot_hash(sess, shash) == MK_OK);
+    CHECK(strlen(shash) == 64);
+    mk_session_destroy(sess);
+
     printf("test_capi: ALL C11 ABI & CONCURRENCY CHECKS PASSED (hash=%s)\n", h1);
     return 0;
 }

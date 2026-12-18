@@ -521,13 +521,14 @@ private:
     );
 
     uint32_t next_ts_unlocked();
-    void attach_index_vector_unlocked(uint16_t item_id, const std::string & text);
+    void attach_index_vector_unlocked(uint16_t item_id, const std::string & text, const std::vector<float> * precomputed_vec = nullptr);
     uint16_t write_item_unlocked(
         const std::string & text,
         ItemKind kind, ItemSrc src, ItemOwner owner, ItemTier tier,
         const std::vector<std::string> & entities,
         uint16_t parent_event, uint8_t flags, bool index_vec,
-        const std::unordered_set<uint16_t> & protect
+        const std::unordered_set<uint16_t> & protect,
+        const std::vector<float> * precomputed_vec = nullptr
     );
 
     StoreConfig cfg_;

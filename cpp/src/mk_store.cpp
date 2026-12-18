@@ -1247,9 +1247,14 @@ uint32_t Store::next_ts_unlocked() {
     return pack_ts(cur_day_, tick_);
 }
 
-void Store::attach_index_vector_unlocked(uint16_t item_id, const std::string & text) {
-    std::vector<float> vec = provider_.embed_docs({text}, layout_.dim);
-    if (static_cast<int32_t>(vec.size()) < layout_.dim) {
+void Store::attach_index_vector_unlocked(uint16_t item_id, const std::string & text, const std::vector<float> * precomputed_vec) {
+    std::vector<float> vec_storage;
+    const std::vector<float> * vec_ptr = precomputed_vec;
+    if (!vec_ptr || static_cast<int32_t>(vec_ptr->size()) < layout_.dim) {
+        vec_storage = provider_.embed_docs({text}, layout_.dim);
+        vec_ptr = &vec_storage;
+    }
+    if (static_cast<int32_t>(vec_ptr->size()) < layout_.dim) {
         throw StoreError("embed_docs returned fewer dimensions than layout.dim");
     }
     int32_t sid = -1;
@@ -1259,7 +1264,7 @@ void Store::attach_index_vector_unlocked(uint16_t item_id, const std::string & t
     if (sid < 0) throw WriteRejectedError("no free dense index slot");
 
     uint16_t scale_f16 = 0;
-    quantize_int8(vec.data(), layout_.dim, &idx_vecs_[static_cast<size_t>(sid) * static_cast<size_t>(layout_.dim)], &scale_f16);
+    quantize_int8(vec_ptr->data(), layout_.dim, &idx_vecs_[static_cast<size_t>(sid) * static_cast<size_t>(layout_.dim)], &scale_f16);
     idx_meta_[sid] = IndexMetaRec{item_id, 0, items_[item_id].n_tokens, scale_f16};
     items_[item_id].n_index += 1;
 }
@@ -1269,7 +1274,8 @@ uint16_t Store::write_item_unlocked(
     ItemKind kind, ItemSrc src, ItemOwner owner, ItemTier tier,
     const std::vector<std::string> & entities,
     uint16_t parent_event, uint8_t flags, bool index_vec,
-    const std::unordered_set<uint16_t> & protect
+    const std::unordered_set<uint16_t> & protect,
+    const std::vector<float> * precomputed_vec
 ) {
     std::string clean = neutralize_xml(clean_text(text));
     if (clean.empty()) {
@@ -1340,7 +1346,7 @@ uint16_t Store::write_item_unlocked(
     };
 
     if (index_vec) {
-        attach_index_vector_unlocked(iid, clean);
+        attach_index_vector_unlocked(iid, clean, precomputed_vec);
     }
 
     for (const auto & ename : ent_names) {
@@ -1369,8 +1375,28 @@ uint16_t Store::write_item(
     uint16_t parent_event, uint8_t flags, bool index_vec,
     const std::unordered_set<uint16_t> & protect
 ) {
+    // Pre-compute dense embedding outside WriteGuard when not inside an active tx
+    // so exclusive store lock is held only for microseconds during in-memory commit.
+    std::vector<float> pre_vec;
+    const std::vector<float> * pre_ptr = nullptr;
+    if (index_vec && !is_tx_owner_unlocked()) {
+        std::string clean = neutralize_xml(clean_text(text));
+        if (!clean.empty()) {
+            bool skip_buf = false;
+            if (tier == ItemTier::BUFFER) {
+                ReadGuard rlk(*this);
+                skip_buf = (pressure_unlocked() >= cfg_.low_water_online);
+            }
+            if (!skip_buf) {
+                pre_vec = provider_.embed_docs({clean}, layout_.dim);
+                if (static_cast<int32_t>(pre_vec.size()) >= layout_.dim) {
+                    pre_ptr = &pre_vec;
+                }
+            }
+        }
+    }
     WriteGuard lk(*this);
-    return write_item_unlocked(text, kind, src, owner, tier, entities, parent_event, flags, index_vec, protect);
+    return write_item_unlocked(text, kind, src, owner, tier, entities, parent_event, flags, index_vec, protect, pre_ptr);
 }
 
 uint16_t Store::supersede_items(

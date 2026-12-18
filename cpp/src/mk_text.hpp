@@ -28,6 +28,9 @@ std::string to_lower_utf8(const std::string & text);
 // Number of Unicode codepoints in a UTF-8 string (matches Python len(str)).
 size_t utf8_codepoint_len(const std::string & text);
 
+// Prefix slice by Unicode codepoint count (matches Python str[:max_cp]).
+std::string utf8_slice_codepoints(const std::string & text, size_t max_cp);
+
 // Compute lowercase hex SHA-256 over arbitrary byte chunks.
 std::string sha256_hex(const std::vector<std::pair<const uint8_t *, size_t>> & chunks);
 std::string sha256_text(const std::string & text);
