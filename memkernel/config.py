@@ -22,7 +22,9 @@ def recommended_k_cand(capacity_kb: int) -> int:
     """Recommended coarse candidate pool size before the 0-decode reranker gate."""
     if capacity_kb <= 48:
         return 16
-    return 24
+    if capacity_kb < 128:
+        return 24
+    return 32
 
 
 DEFAULT_PERSONA_PROMPT = (
@@ -47,6 +49,9 @@ class StoreConfig:
     # Watermarks & capacity guards
     low_water_online: float = 0.93
     low_water_sleep: float = 0.90
+    low_water_archive: float = 0.75
+    archive_superseded: bool = True
+    history_coarse_penalty: float = 0.15
     max_entities_per_item: int = 3
     max_name_bytes: int = 28
     theta_syn: float = 0.84
@@ -239,8 +244,8 @@ class MemKernelConfig:
             capacity_kb=capacity_kb,
             m_dense=k_cand,
             k_cand=k_cand,
-            k_one_hop_reserve=4 if capacity_kb <= 48 else 6,
-            read_token_budget=320 if capacity_kb <= 48 else 512,
+            k_one_hop_reserve=4 if capacity_kb <= 48 else (6 if capacity_kb < 128 else 8),
+            read_token_budget=320 if capacity_kb <= 48 else (512 if capacity_kb < 128 else 640),
         )
         llm = LLMConfig(provider=provider)
         if provider == "opencode_go":
@@ -268,14 +273,15 @@ class MemKernelConfig:
             llm.model = "mock-llm"
 
         ops = OpsConfig(
-            evict_chunk=4 if capacity_kb <= 48 else 6,
+            evict_chunk=4,
             k_ctx=24 if capacity_kb <= 48 else (28 if capacity_kb <= 256 else 32),
+            extract_max_tokens=1024 if capacity_kb <= 48 else 2048,
             sleep_max_clusters=12 if capacity_kb <= 256 else 20,
         )
         session = SessionConfig(
             model=llm.model,
-            max_recalled_items=8 if capacity_kb <= 48 else 12,
-            read_token_budget=320 if capacity_kb <= 48 else 512,
+            max_recalled_items=8 if capacity_kb <= 48 else (12 if capacity_kb < 128 else 14),
+            read_token_budget=320 if capacity_kb <= 48 else (512 if capacity_kb < 128 else 640),
             auto_sleep_min_turns=24 if capacity_kb <= 48 else 40,
             auto_sleep_pressure=0.85,
         )

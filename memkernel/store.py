@@ -55,7 +55,7 @@ TICK_MASK = (1 << DAY_SHIFT) - 1
 MAX_DAY = (1 << (32 - DAY_SHIFT)) - 1
 
 PF_USED = 1
-IF_USED, IF_CHUNK, IF_MERGED, IF_DISTILLED = 1, 2, 4, 8
+IF_USED, IF_CHUNK, IF_MERGED, IF_DISTILLED, IF_HISTORY = 1, 2, 4, 8, 16
 EF_USED, EF_DIRTY, EF_EVENT, EF_LITERAL = 1, 2, 4, 8
 
 ITEM_DTYPE = np.dtype([
@@ -303,6 +303,8 @@ class ReadHit:
     coarse_score: float
     rerank_score: float
     entities: list[str] = field(default_factory=list)
+    is_history: bool = False
+    superseded_day: int = 0
 
 
 # ================================================================== MemKernelStore
@@ -352,7 +354,7 @@ class MemKernelStore:
         self.stats_counters: dict[str, int] = {
             "writes": 0, "supersedes": 0, "merges": 0, "evictions": 0,
             "tx_commits": 0, "tx_rollbacks": 0, "lock_blocks": 0, "compactions": 0,
-            "reads": 0, "zero_inject_reads": 0,
+            "reads": 0, "zero_inject_reads": 0, "archived_history": 0,
         }
         self._check_inv()
 
@@ -770,19 +772,24 @@ class MemKernelStore:
         self.gc_orphan_entities()
         return True
 
+    def is_history_item(self, item_id: int) -> bool:
+        return (int(self.items["flags"][item_id]) & IF_HISTORY) != 0
+
     def _eviction_key(self, iid: int) -> tuple[int, float, int]:
         src, owner, tier = unpack_meta(int(self.items["meta"][iid]))
         if self.cfg.use_tier_eviction:
-            if tier == ItemTier.BUFFER:
+            if self.is_history_item(iid):
+                band = -1
+            elif tier == ItemTier.BUFFER or (tier == ItemTier.EVENT and src == ItemSrc.A):
                 band = 0
             elif tier == ItemTier.EVENT:
                 band = 1
             elif tier == ItemTier.DURABLE:
-                band = 2 if (owner == ItemOwner.TOOL or src == ItemSrc.T) else 3
+                band = 2 if (owner == ItemOwner.TOOL or src in (ItemSrc.T, ItemSrc.A)) else 3
             else:
                 band = 4
         else:
-            band = 0
+            band = -1 if self.is_history_item(iid) else 0
 
         gids = np.flatnonzero(self.edges["item_id"] == iid)
         max_deg = max((int(self.ents["degree"][int(self.edges["ent_id"][g])]) for g in gids), default=0)
@@ -1000,7 +1007,26 @@ class MemKernelStore:
             if not inherited_ents:
                 inherited_ents.extend(self.item_entities(tid))
 
+        keep_history = (
+            (not is_merge)
+            and self.cfg.archive_superseded
+            and (self.pressure() < self.cfg.low_water_archive)
+        )
+        new_norm = C.norm_key(new_text)
+        sup_ts = pack_ts(self.cur_day, self.tick)
+
         for tid in valid_targets:
+            if keep_history and (not self.is_history_item(tid)):
+                old_norm = C.norm_key(self.read_item_text(tid))
+                if old_norm and (old_norm not in new_norm) and (new_norm not in old_norm):
+                    old_src, old_owner, _ = unpack_meta(int(self.items["meta"][tid]))
+                    self.items["meta"][tid] = pack_meta(old_src, old_owner, ItemTier.BUFFER)
+                    self.items["kind"][tid] = int(ItemKind.EPISODIC)
+                    self.items["flags"][tid] = int(self.items["flags"][tid]) | IF_HISTORY
+                    self.items["last_hit"][tid] = sup_ts
+                    self.items["useful_hits"][tid] = 0
+                    self.stats_counters["archived_history"] += 1
+                    continue
             self.delete_item(tid)
 
         new_iid = self.write_item(
@@ -1078,12 +1104,16 @@ class MemKernelStore:
         return written
 
     # ---------------------------------------------------------------- Retrieval (dual-seed + 1-hop + rerank)
-    def active_items(self) -> list[dict[str, Any]]:
+    def active_items(self, *, include_history: bool = True) -> list[dict[str, Any]]:
         out = []
         for iid in np.flatnonzero(self.items["status"] == ItemStatus.ACTIVE):
             iid = int(iid)
+            is_hist = self.is_history_item(iid)
+            if (not include_history) and is_hist:
+                continue
             src, owner, tier = unpack_meta(int(self.items["meta"][iid]))
             day, _ = unpack_ts(int(self.items["created"][iid]))
+            sup_day, _ = unpack_ts(int(self.items["last_hit"][iid])) if is_hist else (0, 0)
             out.append({
                 "item_id": iid,
                 "text": self.read_item_text(iid),
@@ -1095,6 +1125,8 @@ class MemKernelStore:
                 "n_tokens": int(self.items["n_tokens"][iid]),
                 "useful_hits": int(self.items["useful_hits"][iid]),
                 "entities": self.item_entities(iid),
+                "is_history": is_hist,
+                "superseded_day": sup_day,
             })
         return out
 
@@ -1110,13 +1142,19 @@ class MemKernelStore:
                 dirty_cids.add(cid)
             for g in np.flatnonzero(self.edges["ent_id"] == eid):
                 iid = int(self.edges["item_id"][int(g)])
-                if int(self.items["status"][iid]) == ItemStatus.ACTIVE and iid != self.style_item_id:
+                if (
+                    int(self.items["status"][iid]) == ItemStatus.ACTIVE
+                    and iid != self.style_item_id
+                    and (not self.is_history_item(iid))
+                ):
                     clusters.setdefault(cid, set()).add(iid)
-        return {
-            cid: sorted(iids)
+        eligible = [
+            (cid, sorted(iids))
             for cid, iids in clusters.items()
             if len(iids) >= 2 and (cid in dirty_cids)
-        }
+        ]
+        eligible.sort(key=lambda kv: (-len(kv[1]), kv[0]))
+        return dict(eligible)
 
     def clear_dirty_flags(self) -> None:
         self.ents["flags"] &= np.uint8(0xFF ^ EF_DIRTY)
@@ -1131,6 +1169,8 @@ class MemKernelStore:
         max_items: Optional[int] = None,
         use_reranker: Optional[bool] = None,
         use_one_hop: Optional[bool] = None,
+        include_history: bool = True,
+        include_src_a: bool = True,
         return_trace: bool = False,
     ) -> list[ReadHit] | tuple[list[ReadHit], dict[str, Any]]:
         self.stats_counters["reads"] += 1
@@ -1138,24 +1178,48 @@ class MemKernelStore:
         q_key = C.norm_key(q_clean)
         q_lits = [x.lower() for x in C.extract_hard_literals(q_clean)]
 
-        # 1. Dense semantic channel
+        def _eligible(iid: int) -> bool:
+            if iid == self.style_item_id or int(self.items["status"][iid]) != ItemStatus.ACTIVE:
+                return False
+            if (not include_history) and self.is_history_item(iid):
+                return False
+            if (not include_src_a) and unpack_meta(int(self.items["meta"][iid]))[0] == ItemSrc.A:
+                return False
+            return True
+
+        # 1. Dense semantic channel (fair-queued across U/T vs A so assistant notes cannot crowd out user facts)
         dense_scores: dict[int, float] = {}
         valid_idx = np.flatnonzero(self.idx_meta["item_id"] != NONE16)
         if len(valid_idx) > 0 and q_clean:
             qv = self.emb.embed_query(q_clean, dim=self.layout.dim).astype(np.float32)
             mat = unit_rows_int8(self.idx_vecs[valid_idx])
             sims = mat @ qv
-            order = np.argsort(-sims)[: max(self.cfg.m_dense, self.cfg.k_cand)]
+            order = np.argsort(-sims)
+            cap_ut = max(self.cfg.m_dense, self.cfg.k_cand)
+            cap_a = max(8, cap_ut // 2)
+            n_ut, n_a = 0, 0
             for pos in order:
                 sid = int(valid_idx[int(pos)])
                 iid = int(self.idx_meta["item_id"][sid])
-                if iid == self.style_item_id or int(self.items["status"][iid]) != ItemStatus.ACTIVE:
+                if not _eligible(iid):
                     continue
+                is_a = unpack_meta(int(self.items["meta"][iid]))[0] == ItemSrc.A
+                if iid not in dense_scores:
+                    if is_a:
+                        if n_a >= cap_a:
+                            continue
+                        n_a += 1
+                    else:
+                        if n_ut >= cap_ut:
+                            continue
+                        n_ut += 1
                 sc = float(sims[int(pos)])
                 if sc > dense_scores.get(iid, -1e9):
                     dense_scores[iid] = sc
+                if n_ut >= cap_ut and ((not include_src_a) or n_a >= cap_a):
+                    break
 
-        # 2. Sparse literal & canonical entity channel
+        # 2. Sparse literal & IDF-weighted canonical entity channel
         sparse_scores: dict[int, float] = {}
         seed_cids: set[int] = set()
         used_eids = [int(e) for e in np.flatnonzero((self.ents["flags"] & EF_USED) != 0)]
@@ -1169,22 +1233,23 @@ class MemKernelStore:
         if seed_cids:
             for eid in used_eids:
                 if int(self.ents["canonical_id"][eid]) in seed_cids:
+                    w_ent = 1.0 / math.sqrt(max(1, int(self.ents["degree"][eid])))
                     for g in np.flatnonzero(self.edges["ent_id"] == eid):
                         iid = int(self.edges["item_id"][int(g)])
-                        if iid != self.style_item_id and int(self.items["status"][iid]) == ItemStatus.ACTIVE:
-                            sparse_scores[iid] = sparse_scores.get(iid, 0.0) + 1.0
+                        if _eligible(iid):
+                            sparse_scores[iid] = sparse_scores.get(iid, 0.0) + w_ent
 
         if q_lits:
             for iid in np.flatnonzero(self.items["status"] == ItemStatus.ACTIVE):
                 iid = int(iid)
-                if iid == self.style_item_id:
+                if not _eligible(iid):
                     continue
                 txt_low = self.read_item_text(iid).lower()
                 hits = sum(1 for lit in q_lits if lit in txt_low)
                 if hits:
                     sparse_scores[iid] = sparse_scores.get(iid, 0.0) + 1.5 * hits
 
-        # 3. 1-hop shared canonical_id expansion (no PPR)
+        # 3. 1-hop IDF-weighted shared canonical_id expansion (no PPR; damps mega-hub entities)
         hop_scores: dict[int, float] = {}
         do_hop = self.cfg.use_one_hop if use_one_hop is None else bool(use_one_hop)
         if do_hop:
@@ -1200,44 +1265,79 @@ class MemKernelStore:
                     continue
                 if C.norm_key(self.get_entity_name(eid)) in generic:
                     continue
+                w_hop = 1.0 / math.sqrt(max(1, int(self.ents["degree"][eid])))
                 for g in np.flatnonzero(self.edges["ent_id"] == eid):
                     iid = int(self.edges["item_id"][int(g)])
-                    if iid != self.style_item_id and int(self.items["status"][iid]) == ItemStatus.ACTIVE:
-                        hop_scores[iid] = hop_scores.get(iid, 0.0) + 1.0
+                    if _eligible(iid):
+                        hop_scores[iid] = hop_scores.get(iid, 0.0) + w_hop
 
-        # 4. Coarse fusion + 1-hop reserved slots
+        # 4. Coarse fusion + U>T>A fair-queued lanes + 1-hop reserved slots
         cand_ids = set(dense_scores.keys()) | set(sparse_scores.keys()) | set(hop_scores.keys())
         coarse: dict[int, float] = {}
         for iid in cand_ids:
             d_sc = max(0.0, dense_scores.get(iid, 0.0))
             s_sc = min(2.0, sparse_scores.get(iid, 0.0)) * 0.35
-            h_sc = min(2.0, hop_scores.get(iid, 0.0)) * 0.15
-            _, _, tier = unpack_meta(int(self.items["meta"][iid]))
+            h_sc = min(2.0, hop_scores.get(iid, 0.0)) * 0.25
+            src, _, tier = unpack_meta(int(self.items["meta"][iid]))
             t_bonus = 0.04 if tier == ItemTier.CORE else (0.02 if tier == ItemTier.DURABLE else 0.0)
-            coarse[iid] = d_sc + s_sc + h_sc + t_bonus
+            src_bonus = 0.05 if src == ItemSrc.U else (0.02 if src == ItemSrc.T else 0.0)
+            h_pen = self.cfg.history_coarse_penalty if self.is_history_item(iid) else 0.0
+            coarse[iid] = max(0.0, d_sc + s_sc + h_sc + t_bonus + src_bonus - h_pen)
 
-        ranked = sorted(cand_ids, key=lambda i: (-coarse[i], -int(self.items["created"][i])))
+        ranked = sorted(cand_ids, key=lambda i: (-coarse[i], 1 if self.is_history_item(i) else 0, -int(self.items["created"][i])))
         k_cand = self.cfg.k_cand
-        selected = ranked[:k_cand]
-        if do_hop and self.cfg.k_one_hop_reserve > 0 and len(ranked) > k_cand:
-            hop_only = [i for i in ranked[k_cand:] if hop_scores.get(i, 0.0) > 0]
+        # Reserve >= 2/3 of coarse candidate pool for U/T facts while keeping top-A lane open for assistant recall
+        max_a_slots = max(1, k_cand // 3)
+        selected: list[int] = []
+        deferred_a: list[int] = []
+        a_taken = 0
+        for iid in ranked:
+            is_a = unpack_meta(int(self.items["meta"][iid]))[0] == ItemSrc.A
+            if is_a and a_taken >= max_a_slots:
+                deferred_a.append(iid)
+                continue
+            selected.append(iid)
+            if is_a:
+                a_taken += 1
+            if len(selected) >= k_cand:
+                break
+        if len(selected) < k_cand and deferred_a:
+            selected.extend(deferred_a[: k_cand - len(selected)])
+
+        if do_hop and self.cfg.k_one_hop_reserve > 0 and len(ranked) > len(selected):
+            sel_set = set(selected)
+            hop_only = [
+                i for i in ranked
+                if (i not in sel_set)
+                and hop_scores.get(i, 0.0) > 0
+                and unpack_meta(int(self.items["meta"][i]))[0] != ItemSrc.A
+            ]
             hop_only.sort(key=lambda i: (-hop_scores[i], -coarse[i]))
             take = hop_only[: self.cfg.k_one_hop_reserve]
             if take:
                 selected = selected[: max(1, k_cand - len(take))] + take
 
-        # 5. 0-decode recognition gate
+        # 5. 0-decode recognition gate (status-tagged cold history enables semantic provenance routing)
         do_rr = (self.cfg.use_reranker if use_reranker is None else bool(use_reranker)) and (self.rr is not None)
         tau = self.cfg.tau_rel if tau_rel is None else float(tau_rel)
         budget = self.cfg.read_token_budget if token_budget is None else int(token_budget)
 
         texts = [self.read_item_text(iid) for iid in selected]
-        rr_scores = self.rr.score(q_clean, texts) if (do_rr and selected) else [coarse[iid] for iid in selected]
+        rr_docs = []
+        for iid, txt in zip(selected, texts):
+            if self.is_history_item(iid):
+                s_day, _ = unpack_ts(int(self.items["last_hit"][iid]))
+                rr_docs.append(f"[SUPERSEDED on day={s_day}] {txt}")
+            else:
+                rr_docs.append(txt)
+        rr_scores = self.rr.score(q_clean, rr_docs) if (do_rr and selected) else [coarse[iid] for iid in selected]
 
         scored_hits: list[ReadHit] = []
         for iid, txt, rsc in zip(selected, texts, rr_scores):
             src, owner, tier = unpack_meta(int(self.items["meta"][iid]))
             day, _ = unpack_ts(int(self.items["created"][iid]))
+            is_hist = self.is_history_item(iid)
+            sup_day, _ = unpack_ts(int(self.items["last_hit"][iid])) if is_hist else (0, 0)
             scored_hits.append(ReadHit(
                 item_id=iid,
                 text=txt,
@@ -1253,9 +1353,11 @@ class MemKernelStore:
                 coarse_score=round(coarse.get(iid, 0.0), 4),
                 rerank_score=round(float(rsc), 4),
                 entities=self.item_entities(iid),
+                is_history=is_hist,
+                superseded_day=sup_day,
             ))
 
-        scored_hits.sort(key=lambda h: (-h.rerank_score, -h.coarse_score, -h.day))
+        scored_hits.sort(key=lambda h: (-h.rerank_score, 1 if h.is_history else 0, -h.coarse_score, -h.day))
         kept: list[ReadHit] = []
         used_tok = 0
         for h in scored_hits:
@@ -1265,7 +1367,7 @@ class MemKernelStore:
                 continue
             kept.append(h)
             used_tok += h.n_tokens
-            if record_hits:
+            if record_hits and (not h.is_history):
                 self.items["useful_hits"][h.item_id] = min(65535, int(self.items["useful_hits"][h.item_id]) + 1)
                 self.items["last_hit"][h.item_id] = pack_ts(self.cur_day, self.tick)
             if max_items is not None and len(kept) >= int(max_items):
@@ -1288,6 +1390,7 @@ class MemKernelStore:
                         "item_id": h.item_id, "rerank": h.rerank_score, "coarse": h.coarse_score,
                         "dense": h.dense_score, "sparse": h.sparse_score, "hop": h.hop_score,
                         "src": h.src.name, "owner": h.owner.name.lower(), "tier": h.tier.name.lower(),
+                        "is_history": h.is_history, "superseded_day": h.superseded_day,
                         "text": h.text[:120],
                     }
                     for h in scored_hits
@@ -1304,7 +1407,7 @@ class MemKernelStore:
 
         for iid in np.flatnonzero(self.items["status"] == ItemStatus.ACTIVE):
             iid = int(iid)
-            if iid == self.style_item_id:
+            if iid == self.style_item_id or self.is_history_item(iid):
                 continue
             src, owner, tier = unpack_meta(int(self.items["meta"][iid]))
             if src == ItemSrc.T or tier not in (ItemTier.CORE, ItemTier.DURABLE):

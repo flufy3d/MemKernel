@@ -14,7 +14,8 @@ build/
 .mypy_cache/
 .ruff_cache/
 
-# Runtime artifacts, caches & saved memory snapshots
+# Runtime artifacts, caches, downloaded datasets & saved memory snapshots
+data/
 runs/
 .memkernel_cache/
 *.npz
