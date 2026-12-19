@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Stage 4 Real-Time Benchmark (Dev & Target Machine Reproducible Runner).
+"""MemKernel Real-Time Voice & Store Latency Benchmark (Windows & Linux).
 
 Measures with real llama.cpp Qwen3-Embedding-0.6B + Qwen3-Reranker-0.6B (chunk_size=8):
   1. recall() prefetch CACHE HIT latency (p50 / p95 / max)
@@ -9,8 +9,8 @@ Measures with real llama.cpp Qwen3-Embedding-0.6B + Qwen3-Reranker-0.6B (chunk_s
   5. GPU priority (-1 / 0 / +1) & CPU thread affinity sanity verification
 
 Usage:
-  python3 scripts/bench_stage4_realtime.py --precision q8_0 --device gpu --out runs/stage4_realtime_dev.json
-  python3 scripts/bench_stage4_realtime.py --precision q8_0 --device cpu --k-cand 16 8 --out runs/stage4_realtime_cpu.json
+  python scripts/bench_realtime.py --precision q8_0 --device gpu --out runs/bench_realtime_win_q8.json
+  python scripts/bench_realtime.py --precision bf16 --device gpu --out runs/bench_realtime_win_bf16.json
 """
 from __future__ import annotations
 
@@ -60,6 +60,13 @@ def summarize(vals: list[float]) -> dict[str, Any]:
 
 
 def detect_cpu_name() -> str:
+    if sys.platform == "win32":
+        try:
+            import winreg
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"HARDWARE\DESCRIPTION\System\CentralProcessor\0") as k:
+                return str(winreg.QueryValueEx(k, "ProcessorNameString")[0]).strip()
+        except Exception:
+            pass
     try:
         for line in Path("/proc/cpuinfo").read_text(encoding="utf-8", errors="ignore").splitlines():
             if line.lower().startswith("model name"):
@@ -70,15 +77,15 @@ def detect_cpu_name() -> str:
 
 
 def load_queries_and_snapshot(n_queries: int) -> tuple[Path | None, list[str]]:
-    snap = ROOT / "runs/stage0_golden_v04b/snapshots/conv-26.npz"
-    traces = ROOT / "runs/stage0_golden_v04b/recall_traces.jsonl"
+    snap = ROOT / "runs/locomo_v05_full10_snaps/conv-26.npz"
+    locomo_jsonl = ROOT / "runs/locomo_v05_full10.jsonl"
     queries: list[str] = []
-    if traces.exists():
-        with traces.open("r", encoding="utf-8") as f:
+    if locomo_jsonl.exists():
+        with locomo_jsonl.open("r", encoding="utf-8") as f:
             for line in f:
                 row = json.loads(line)
                 if row.get("sample_id") == "conv-26":
-                    q = str(row.get("query_clean") or row.get("question") or row.get("query") or "").strip()
+                    q = str(row.get("question") or row.get("query") or "").strip()
                     if q:
                         queries.append(q)
                 if len(queries) >= max(n_queries, 40):
@@ -112,7 +119,7 @@ def main() -> None:
     ap.add_argument("--n-queries", type=int, default=25)
     ap.add_argument("--pause-trials", type=int, default=15)
     ap.add_argument("--n-threads", type=int, default=0)
-    ap.add_argument("--out", type=Path, default=ROOT / "runs/stage4_realtime_dev.json")
+    ap.add_argument("--out", type=Path, default=ROOT / "runs/bench_realtime.json")
     args = ap.parse_args()
 
     embed_gguf = f"qwen3-embedding-0.6b-{args.precision}.gguf"
@@ -345,7 +352,7 @@ def main() -> None:
     }
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
-    print(f"Saved Stage 4 report -> {args.out}")
+    print(f"Saved realtime benchmark report -> {args.out}")
 
 
 if __name__ == "__main__":

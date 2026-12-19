@@ -3,20 +3,29 @@
 .env.*
 !.env.example
 
-# Python & native build artifacts
+# Python & virtual environments
 __pycache__/
 *.py[cod]
 *$py.class
 *.egg-info/
+.venv/
+.venv-win/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Native build artifacts (Windows & Linux)
 *.so
 *.pyd
 *.dll
 *.dylib
+*.lib
+*.exp
+*.pdb
+*.obj
 dist/
 build/
-.pytest_cache/
-.mypy_cache/
-.ruff_cache/
+cpp/build/
 
 # Runtime artifacts, caches, downloaded datasets & saved memory snapshots
 data/

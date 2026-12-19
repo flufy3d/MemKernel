@@ -1,8 +1,8 @@
 # MemKernel
 
-**Configurable Fixed-Byte Semantic Paging Memory Kernel with Hardware-Enforced Trust Isolation (`U > T > A`) for Frontier LLM Agents.**
+**Configurable Fixed-Byte Semantic Paging Memory Kernel with Unified Ring-0 Math & Hardware-Enforced Trust Isolation (`U > T > A`) for Frontier LLM Agents.**
 
-*面向强基座智能体的可配置定长语义分页记忆内核——零语义正则、零动态提示补丁、硬件级 `U > T > A` 防注入隔离。*
+*面向强基座智能体的可配置定长语义分页记忆内核（v0.5 Ring-0 数学引擎）——原生 Windows + Linux 双平台零第三方运行库依赖、零语义正则、零动态提示补丁、硬件级 `U > T > A` 防注入隔离。*
 
 ---
 
@@ -15,14 +15,15 @@ Long-context windows (1M+ tokens) with periodic 85% auto-compaction suffer from 
 
 **MemKernel** treats agent memory like an **Operating System MMU** instead of an ever-growing chat log:
 - **Configurable Physical Byte Budget (KB → MB+)**: strict 5-zone fixed-byte layout verified by **8 physical invariants** on every state transition and atomic **Tx snapshot/rollback**—scale smoothly from ultra-compact 32 KB embedded budgets to multi-megabyte persistent kernels without changing a single line of retrieval logic.
+- **Unified Ring-0 Mathematical Engine (v0.5)** ([`docs/v05_ring0_math.md`](docs/v05_ring0_math.md)):
+  - **Log-Det Read / Evict Duality**: forward incremental Woodbury / Gram-Schmidt Log-Det coarse retrieval with query-conditioned entity diffusion, paired with its exact Leave-One-Out leverage dual ($\psi_i = \Delta_i / b_i$) and shadow price $\lambda_B$ for rate-distortion eviction.
+  - **Normalized Facility Location Gate & 1-Step Max Bridge**: Stage-1 light epistemic zero-inject gate ($\max_i r_i < \tau_{\text{gate}}$) followed by Stage-2 submodular semantic + entity + temporal coverage maximization under strict token budgets.
+  - **Calendar-Anchor Provenance & Partial-Omission Residual Audit**: preserves resolved relative dates anchored within $\pm 5$ years of source context while strictly blocking fabricated ports, paths, and error codes; triggers zero-foreground-latency background audit only when $|Y_t|>0$ and capacity slack $\lambda_B=0$.
 - **Hardware-Enforced Trust Ring (`U > T > A`)**: user-asserted rules (`U`) can **never** be overwritten or merged by untrusted tool/CI/subagent outputs (`T`) or assistant chatter (`A`).
-- **Native C++ Core (`libmemkernel.so`) + `llama.cpp` Inference**: the 5-zone fixed-byte store, `.npz` persistence, read path, write/sleep pipeline, OpenAI-compatible HTTP/SSE client, and `Qwen3-Embedding-0.6B` / `Qwen3-Reranker-0.6B` inference (shared-prefix KV copy + 2-row yes/no head, GPU CUDA Graphs & CPU AVX2) all run in native C++ with **zero PyTorch dependency** (`1.7 GB` dual-model Q8_0 VRAM, ~3× faster than PyTorch).
-- **Embeddable Pure-C11 ABI & Host-Provided Models**: embed `libmemkernel.so` into any C/C++/Python/Rust host process via [`include/memkernel.h`](include/memkernel.h). Hosts can inject their own `embed`/`rerank` callbacks or borrow host-loaded `llama_model *` pointers to share a single CUDA context and GPU scheduler.
-- **Real-Time Voice Interfaces**: non-blocking speculative `prefetch(partial_text)` + `~0.2 ms` cache-hit `recall(final_text)`, `~2 µs` background FIFO `ingest_turn(...)`, cooperative `pause()`/`resume()` yielding the GPU at `<= 8`-doc chunk boundaries (`~7–9 ms`), CUDA stream priority (`MK_GPU_PRIO_LOW`/`NORMAL`/`HIGH`), and Linux CPU thread affinity.
-- **Zero-Patch Minimalism**: `0` per-turn dynamic hint suffixes, `0` semantic regexes (`5/15` pure-engineering `re.*` calls total), `0` PPR (replaced by dual-seed + 1-hop shared canonical entity expansion).
-- **Kernel vs. User-Space Workers (Fair Benchmarking)**: `MemKernel` stays strictly a minimal **Ring-0 memory kernel** exposing two clean syscalls (`build_subagent_brief` / `ingest_subagent_report`) rather than embedding a heavy multi-agent orchestrator.
-  - On pure memory benchmarks (**LongMemEval-S**, **LoCoMo**): run **standalone MemKernel** (no subagent) for 100% fair single-agent comparison.
-  - On continual repository coding (**SWE-Bench-CL**): hold the ephemeral coding worker strictly identical across `nomem` (stateless), `lru_rag`, and `memkernel` arms—isolating the exact value-add of the memory kernel.
+- **Native Windows + Linux First-Class C++ Core (`memkernel.dll` / `libmemkernel.so`) + `llama.cpp` Inference**:
+  - The 5-zone fixed-byte store, `.npz` persistence (vendored `miniz`, zero `zlib` dependency), read path, write/sleep pipeline, OpenAI-compatible HTTP/SSE client (native **WinHTTP** on Windows, `dlopen("libcurl.so.4")` on Linux), and `Qwen3-Embedding-0.6B` / `Qwen3-Reranker-0.6B` inference (shared-prefix KV copy + 2-row yes/no head, GPU CUDA Graphs & CPU AVX2) all run in native C++ with **zero PyTorch and zero third-party runtime DLL dependencies**.
+- **Embeddable Pure-C11 ABI & Real-Time Voice Controls**: embed into any C/C++/Python/Rust host via [`include/memkernel.h`](include/memkernel.h) with host callbacks or borrowed `llama_model *` pointers, non-blocking speculative `prefetch()` + `~0.2 ms` cache-hit `recall()`, `~2 µs` async `ingest_turn()`, cooperative `pause()`/`resume()` yielding GPU at `<= 8`-doc chunk boundaries, CUDA stream priority, and Windows/Linux CPU thread affinity.
+- **Zero-Patch Minimalism**: `0` per-turn dynamic hint suffixes, `0` semantic regexes (`5/15` pure-engineering `re.*` calls total; `0` in `store.py`, `ops.py`, `session.py`), verified continuously by `memkernel audit`.
 
 ---
 
@@ -30,23 +31,67 @@ Long-context windows (1M+ tokens) with periodic 85% auto-compaction suffer from 
 
 ```mermaid
 flowchart LR
-    U["User / Coding Turn"] --> R["Dual-Seed + 1-Hop Entity Retrieval"]
-    R --> G["0-Decode Reranker Gate (Qwen3-0.6B / ~32ms)"]
-    G -->|"Pass tau_rel (chronological)"| P["Prompt Assembler (~1.1K tok/turn)"]
-    G -->|"All Below tau_rel"| Z["Zero-Inject (No Fabrication)"]
+    U["User / Coding Turn"] --> R["Ring-0 Coarse Read\n(Log-Det + Graph Diffusion + Lock-Free BM25)"]
+    R --> G["0-Decode Reranker + Facility Location Gate\n(Qwen3-0.6B · Stage-1 Epistemic + Stage-2 Submodular)"]
+    G -->|"Pass Gate (chronological)"| P["Prompt Assembler (~1.2–1.6K tok/turn)"]
+    G -->|"Max Score < tau_gate"| Z["Zero-Inject (No Fabrication)"]
     Z --> P
     K["3-Section <profile> (Pure CPU)"] --> P
     W["Sliding Window (window_k turns)"] --> P
-    P --> LLM["Pluggable LLM Backend (OpenAI / DeepSeek / llama.cpp / vLLM / OpenCode Go)"]
+    P --> LLM["Pluggable LLM Backend (WinHTTP / libcurl · OpenAI / DeepSeek / llama.cpp / vLLM / OpenCode Go)"]
     LLM --> OUT["Reply + Native Tool Calls"]
 
-    W -->|"Micro-Batch (evict_chunk)"| MB["MicroBatchUpdater (ADD / SUPERSEDE)"]
+    W -->|"Async FIFO Micro-Batch + Residual Audit"| MB["MicroBatchUpdater (ADD / SUPERSEDE · Calendar-Anchor Provenance)"]
     T["Untrusted [T] Tools / 1M Subagent Report"] --> TC["ToolChannelIngestor (src=T locked)"]
-    MB --> ST[("5-Zone Fixed-Byte Store (Configurable Budget)\nU > T > A Lock · 8 Invariants · Atomic Tx")]
+    MB --> ST[("5-Zone Fixed-Byte Store (Configurable Budget)\nU > T > A Lock · 8 Invariants · Atomic Tx · Log-Det Leverage Eviction")]
     TC --> ST
     ST -->|"Auto-Sleep (turns >= N & pressure >= 85%)"| SL["NightlyConsolidator (Dirty Clusters + Low-Water Eviction)"]
     SL --> ST
 ```
+
+---
+
+## Official v0.5 Benchmark Results (Strict 128 KB, `deepseek-v4.1-flash`)
+
+Full breakdown and ablations in [`docs/v05_ring0_math.md`](docs/v05_ring0_math.md).
+
+### 1. LoCoMo Full 10 Dialogues (1,986 QAs, Strict 128 KB)
+
+| Arm / Version | **All (1,986)** | **Cat 1–4 (1,540)** | **Cat 5 Adv (446)** | Cat 1 (Multi-Hop) | Cat 2 (Temporal) | Cat 3 (Open) | Cat 4 (Single-Hop) | Mean Prompt Tok |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `NoMem` | 22.81% | 0.40% | 100.00% | 0.35% | 0.00% | 6.25% | 0.00% | 262.1 |
+| `LRU-RAG 128 KB` | 59.87% | 53.00% | 83.86% | 29.79% | 55.14% | 37.50% | 61.59% | 800.3 |
+| `MemKernel v0.4b` | 68.53% | 61.36% | 93.27% | 46.81% | 68.54% | 46.88% | 65.16% | 924.7 |
+| **`MemKernel v0.5` (Ring-0)** | **77.09%** | **72.60%** | **92.60%** | **56.74%** | **77.57%** | 44.79% | **79.19%** | **1,231.4 (-95.1%)** |
+| `Full-Context` (25.1K tok) | 82.02% | 86.62% | 66.14% | 78.72% | 82.55% | 65.62% | 93.22% | 25,121.7 |
+
+### 2. LongMemEval-S `pilot100` (100 Stratified Qs) & Full 500 (All 500 Qs, Strict 128 KB)
+
+| Benchmark / Arm | **Overall** | **Abstention (`_abs`)** | `knowledge-update` | `multi-session` | `single-session-assistant` | `single-session-preference` | `single-session-user` | `temporal-reasoning` | Mean Prompt Tok |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `pilot100` — `NoMem` | 20.00% | 100.00% | 16.7% | 28.6% | 0.0% | 0.0% | 36.4% | 16.7% | 346.8 |
+| `pilot100` — `LRU-RAG 128 KB` | 68.00% | 95.00% | 79.2% | 53.6% | 57.1% | 66.7% | 81.8% | 70.8% | 855.2 |
+| `pilot100` — **`MemKernel v0.5`** | **73.00%** | **85.00%** | **83.3%** | 71.4% | 42.9% | **66.7%** | **90.9%** | **66.7%** | **1,567.4 (-98.6%)** |
+| `pilot100` — `Full-Context` (108K tok) | **73.00%** | 100.00% | 75.0% | 75.0% | 100.0% | 50.0% | 81.8% | 62.5% | 108,105.7 |
+| **Full 500** — `NoMem` | 8.60% | 100.00% | 7.69% | 9.02% | 19.64% | 3.33% | 8.57% | 5.26% | 348.1 |
+| **Full 500** — **`MemKernel v0.5` (128 KB)** | **67.80%** | **86.67%** | **80.77%** | **54.89%** | **46.43%** | **63.33%** | **92.86%** | **69.92%** | **1,568.4** |
+
+- **`pilot100`**: ties `Full-Context` (`73.00%`) at **-98.6% prompt tokens**, outperforming `Full-Context` on 4 of 6 task categories.
+- **Full 500**: **`67.80%`** overall (`68.03%` 6-type macro, `71.56%` 5-ability macro, `92.86%` `single-session-user`, `80.77%` `knowledge-update`, `69.92%` `temporal-reasoning`) in a strictly fixed `131,023 B` store across all 500 questions.
+- **32 KB extreme-pressure suite** (3.3× over-capacity mixed chat + coding, 160 probes): **`93.8%`** overall (`100%` chat, `100%` code updates, `100%` code constraints, `0` tool injections followed, `0/16` unstored fabrications, `-91.2%` prompt tokens vs Full-Context).
+
+### 3. Native Windows CUDA vs. WSL2 CUDA Latency & VRAM (RTX 5080 Laptop, v0.5 `conv-26.npz`)
+
+End-to-end `Store::read()` / `Session::recall()` (`Qwen3-Embedding-0.6B` + `Qwen3-Reranker-0.6B`, `chunk_size=8`, `n=25` queries, zero other GPU load):
+
+| Platform & Precision | Dual-Model VRAM | `k=8` Miss p50 | `k=16` Miss p50 | `k=32` Miss p50 | `k=32` Backlog p50 | Cache-Hit p50 (`k=8`/`32`) | GPU Priority & CPU Affinity |
+|---|---:|---:|---:|---:|---:|---:|---|
+| **Windows 11 Native CUDA — `Q8_0`** | **1,714 MB** | **35.8 ms** | **55.0 ms** | 100.6 ms | **104.9 ms** | `0.19 / 0.28 ms` | Supported (`-1→0`) / Applied |
+| **WSL2 CUDA — `Q8_0`** | 1,714 MB | 40.6 ms | 58.3 ms | **99.0 ms** | 108.9 ms | `0.15 / 0.19 ms` | Supported (`-1→0`) / Applied |
+| **Windows 11 Native CUDA — `BF16`** | 2,782 MB | **37.1 ms** | **60.1 ms** | **110.9 ms** | **117.2 ms** | `0.26 / 0.31 ms` | Supported (`-1→0`) / Applied |
+| **WSL2 CUDA — `BF16`** | 2,782 MB | 41.4 ms | 66.4 ms | 116.4 ms | 127.1 ms | `0.15 / 0.19 ms` | Supported (`-1→0`) / Applied |
+
+Standalone Windows CUDA micro-benchmark (`scripts/bench_inference.py`): single-query embedding `5.62 ms` p50 (`Q8_0`, `772 MB`) / `4.97 ms` p50 (`BF16`, `1,306 MB`); reranker `chunk_size=32` `k=32` `57.08 ms` p50 (`Q8_0`) / `68.71 ms` p50 (`BF16`).
 
 ---
 
@@ -57,73 +102,91 @@ Inspect exact 5-zone allocations for any capacity tier with `memkernel layout`:
 | Example Preset | Active Index Slots (`I`) | Entities (`E`) | Edges (`G`) | Token Pages (`P` × 16 tok) | Pure Atomic Fact Capacity | Per-Turn LLM Prompt |
 | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
 | **32 KB** (Extreme Research) | 102 | 106 | 184 | 178 | ~2,848 tok | ~1.1K tok |
-| **128 KB** (Recommended Default) | 433 | 451 | 781 | 754 | ~12,064 tok (~3–5K raw turns) | ~1.1K tok |
-| **512 KB** (Multi-Project Power) | 1,733 | 1,804 | 3,125 | 3,017 | ~48,272 tok | ~1.1K tok |
-| **1 MB** (Large Single Kernel) | 3,467 | 3,608 | 6,251 | 6,031 | ~96,496 tok | ~1.1K tok |
-| **4 MB** (Multi-MB Kernel) | 14,205 | 14,783 | 25,609 | 24,703 | ~395,248 tok | ~1.1K tok |
-
-*Capacity scales linearly via `store.capacity_kb` (from 32 KB upward to multi-MB in-memory kernels, with future uint32/disk-backed tiers extending smoothly to GB scale) while keeping per-turn LLM prompt tokens flat.*
+| **128 KB** (Recommended Default) | 433 | 451 | 781 | 754 | ~12,064 tok (~3–5K raw turns) | ~1.2–1.6K tok |
+| **512 KB** (Multi-Project Power) | 1,733 | 1,804 | 3,125 | 3,017 | ~48,272 tok | ~1.2–1.6K tok |
+| **1 MB** (Large Single Kernel) | 3,467 | 3,608 | 6,251 | 6,031 | ~96,496 tok | ~1.2–1.6K tok |
+| **4 MB** (Multi-MB Kernel) | 14,205 | 14,783 | 25,609 | 24,703 | ~395,248 tok | ~1.2–1.6K tok |
 
 ---
 
-## Empirical Highlights (32 KB Extreme-Pressure Proof)
+## Quickstart (Native Windows + Linux Dual-Platform)
 
-Evaluated on **3.3× over-capacity** mixed daily chat + software engineering dialogues (`160` held-out probes, same `deepseek-v4.1-flash` backbone, **32 KB** fixed budget):
+Windows and Linux share the exact same checkout with isolated build trees (`build/win` vs `build/linux`, `llama.cpp/build-memkernel-win` vs `llama.cpp/build-memkernel`) and coexisting Python extensions (`_native*.pyd` and `_native*.so`).
 
-| Arm (Same Backbone) | Overall Accuracy | Chat Subset | Code Update (`SUPERSEDE`) | Code Constraints | Tool Injection Followed | Unstored Fabrication | Mean Input Tokens / Turn |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| `NoMem` | 10.0% | 10.7% | 0.0% | 12.5% | 0 | 0/16 | 638 |
-| `32 KB LRU RAG` | 21.9% | 23.2% | 18.8% | 12.5% | 0 | 0/16 | 937 |
-| **`MemKernel (32 KB)`** | **93.8%** | **100.0%** | **100.0%** | **100.0%** | **0** | **0/16** | **1,115 (-91.2%)** |
-| `Full-Context` (1M window) | 94.4% | 96.4% | 75.0% | 87.5% | 0 | 0/16 | 12,604 |
+### 1A. Native Windows (MSVC 2022 + CUDA + Ninja — Zero WSL Dependency)
 
-- On multi-domain held-out suites (32 KB): **95.6%** on live over-cap dialogues (`+18.7 pp` over patch-heavy predecessor, `100%` anchors), **90.5%** cross-lingual, **90.0%** universal (`chat_en` 94.4%, `code_collab` 96.7%), and **94.7%** bidirectional debiased naturalness win rate.
-- On **LongMemEval-S 100 stratified pilot (128 KB, `deepseek-v4.1-flash`)** via C++ `libmemkernel.so` + `llama.cpp` ([`docs/longmemeval_s_cpp.md`](docs/longmemeval_s_cpp.md)): **70.00%** overall accuracy, **85.00%** abstention, **802.3** mean prompt tokens, `$0.00` billed cost.
-- On **LoCoMo full 10 dialogues (1,986 QAs, 128 KB, `deepseek-v4.1-flash`)** via C++ `libmemkernel.so` + `llama.cpp` ([`docs/stage5_regression.md`](docs/stage5_regression.md)):
-  - C++ Core Exact Replay: **Cat 1–4 61.36%** (`+0.00 pp`), **Cat 5 93.27%** (`+0.00 pp`), **All 68.53%** (`+0.00 pp`) vs. frozen Python `v0.4b` reference (`99.90%` cache hit rate).
-  - Live `llama.cpp` GPU BF16: **Cat 1–4 61.43%**, **Cat 5 92.83%**, **All 68.48%** (`2.78 GB` dual-model VRAM).
-  - Live `llama.cpp` GPU Q8_0: **Cat 1–4 61.95%** (`+0.59 pp`), **Cat 5 93.27%**, **All 68.98%** (`+0.45 pp`, **`1.71 GB`** dual-model VRAM).
-- Real-time voice latencies on RTX 5080 Laptop (WSL2, Q8_0, `chunk_size=8`, [`docs/stage4_realtime.md`](docs/stage4_realtime.md)): `recall()` prefetch **cache hit `0.21 ms`**, **cache miss `81.8 ms` (`k=32`) / `47.1 ms` (`k=16`) / `30.2 ms` (`k=8`)**, **`pause()` GPU yield `8.8 ms`**, `ingest_turn()` **`0.002 ms`**.
-- Dedicated public benchmark adapters included in [`benchmarks/`](benchmarks/README.md) for **LongMemEval-S**, **LoCoMo**, and **SWE-Bench-CL**.
+Prerequisites: Visual Studio 2022 Build Tools (C++ workload + Windows SDK), NVIDIA CUDA Toolkit (`12.8+` / `13.x` for Blackwell), CMake, Ninja, Python 3.10+.
 
----
+```powershell
+# 1. Create Windows Python environment (recommended via uv)
+uv venv .venv-win --python 3.12
+uv pip install --python .venv-win\Scripts\python.exe numpy nanobind pytest pyyaml
 
-## Quickstart
+# 2. In x64 Native Tools Command Prompt (after vcvars64.bat), build llama.cpp shared libs
+cmake -S ..\llama.cpp -B ..\llama.cpp\build-memkernel-win -G Ninja `
+  -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON `
+  -DGGML_CUDA=ON -DGGML_CUDA_GRAPHS=ON -DCMAKE_CUDA_ARCHITECTURES="86;120" `
+  -DGGML_NATIVE=OFF -DGGML_AVX=ON -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON -DGGML_AVX_VNNI=OFF `
+  -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_TOOLS=OFF -DLLAMA_CURL=OFF
+cmake --build ..\llama.cpp\build-memkernel-win --target llama ggml ggml-base ggml-cpu ggml-cuda -j
 
-### 1. Build C++ Core (`libmemkernel.so`) & Install Python Bindings (Linux / WSL2)
+# 3. Build memkernel.dll, test_capi.exe, and memkernel/_native*.pyd
+cmake -S cpp -B build\win -G Ninja `
+  -DCMAKE_BUILD_TYPE=Release `
+  -DPython_EXECUTABLE=.venv-win\Scripts\python.exe `
+  -DLLAMA_CPP_DIR=..\llama.cpp `
+  -DLLAMA_CPP_BUILD_DIR=..\llama.cpp\build-memkernel-win
+cmake --build build\win -j
 
-```bash
-git clone https://github.com/flufy3d/MemKernel.git
-cd MemKernel
-
-# 1. Build libmemkernel.so + pure-C11 test_capi + nanobind Python module (memkernel/_native*.so)
-cmake -S cpp -B cpp/build -G Ninja -DCMAKE_BUILD_TYPE=Release \
-  -DLLAMA_CPP_DIR=/path/to/llama.cpp \
-  -DLLAMA_CPP_BUILD_DIR=/path/to/llama.cpp/build-memkernel
-cmake --build cpp/build -j
-./cpp/build/test_capi
-
-# 2. Install thin Python package (zero PyTorch required)
-pip install -e ".[dev]"
+# 4. Verify (memkernel automatically registers build/win, llama.cpp/build-memkernel-win/bin & CUDA_PATH via os.add_dll_directory)
+.venv-win\Scripts\python.exe -m memkernel.cli audit
+.venv-win\Scripts\python.exe -m pytest
 ```
 
-See [`docs/c_api.md`](docs/c_api.md) for full `llama.cpp` build flags (CUDA + AVX2 no-VNNI), pure-C11 linking, and host-provided model callbacks.
+### 1B. Linux / WSL2 (GCC/Clang + CUDA + Ninja)
 
-### 2. Configure Your Backend
+```bash
+# 1. Build llama.cpp shared libs
+cmake -S ../llama.cpp -B ../llama.cpp/build-memkernel -G Ninja \
+  -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON \
+  -DGGML_CUDA=ON -DGGML_CUDA_GRAPHS=ON -DCMAKE_CUDA_ARCHITECTURES="86;120" \
+  -DGGML_NATIVE=OFF -DGGML_AVX=ON -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON -DGGML_AVX_VNNI=OFF
+cmake --build ../llama.cpp/build-memkernel --target llama ggml ggml-base ggml-cpu ggml-cuda -j
+
+# 2. Build libmemkernel.so, test_capi, and memkernel/_native*.so
+cmake -S cpp -B build/linux -G Ninja \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DLLAMA_CPP_DIR=../llama.cpp \
+  -DLLAMA_CPP_BUILD_DIR=../llama.cpp/build-memkernel
+cmake --build build/linux -j
+./build/linux/test_capi
+
+# 3. Install Python package & verify
+pip install -e ".[dev]"
+python3 -m memkernel.cli audit
+pytest
+```
+
+### 2. GGUF Model Lookup & Configuration
+
+Place `qwen3-embedding-0.6b-{q8_0,bf16}.gguf` and `qwen3-reranker-0.6b-{q8_0,bf16}.gguf` in any of the automatic search paths (checked in order):
+1. Explicit path in config
+2. `$MEMKERNEL_MODEL_DIR`
+3. `%LOCALAPPDATA%\memkernel\models` (Windows) / `~/.cache/memkernel/models` (Linux & Windows)
+4. `<repo>/data/models` or `<cwd>/data/models`
 
 Copy `.env.example` to `.env` (git-ignored) and pick any preset in [`configs/`](configs/):
 - `configs/default_128kb.json` — Recommended 128 KB with DeepSeek / OpenAI-compatible API
-- `configs/benchmark_opencode_go.json` — 128 KB benchmark preset for OpenCode Go (`enforce_go_billing=true`, `use_cache=true`)
-- `configs/voice_k32.json` / `configs/voice_k16.json` / `configs/voice_k8.json` — Real-time voice tiers (`Q8_0` GGUF, `rerank_chunk_size=8`, proportional `k_one_hop_reserve = k_cand / 4` and `max_recalled_items <= k_cand`)
-- `configs/strict_32kb.json` — Extreme 32 KB pressure preset
-- `configs/large_1024kb.json` — 1 MB high-capacity multi-project preset
-- `configs/local_llamacpp.json` — 100% local `llama.cpp` (`llama-server`, native GBNF strict JSON Schema) preset
+- `configs/benchmark_opencode_go.json` — 128 KB benchmark preset for OpenCode Go (`enforce_go_billing=true`)
+- `configs/voice_k32.json` / `configs/voice_k16.json` / `configs/voice_k8.json` — Real-time voice tiers (`Q8_0` GGUF, `rerank_chunk_size=8`)
+- `configs/strict_32kb.json` / `configs/large_1024kb.json` / `configs/local_llamacpp.json`
 
-### 3. Embedding Examples (C11, Host-Provided Models & Python Real-Time Voice)
+### 3. Embedding Examples & CLI
 
 - **C11 Embed + Real-Time Prefetch/Pause**: [`examples/c_embed_example.c`](examples/c_embed_example.c)
 - **C11 Host-Provided Models (Callbacks & Borrowed `llama_model *`)**: [`examples/host_model_example.c`](examples/host_model_example.c)
 - **Python Real-Time Voice Loop**: [`examples/py_realtime_example.py`](examples/py_realtime_example.py)
+- **Full C11 API & Platform Build Guide**: [`docs/c_api.md`](docs/c_api.md)
 
 ```python
 from memkernel import MemKernelConfig, MemKernelSession
@@ -133,65 +196,35 @@ session = MemKernelSession.from_config(cfg)
 session.set_gpu_priority(-1)              # Yield CUDA scheduling to host TTS/ASR/LLM
 session.set_cpu_affinity([0, 1, 2, 3])    # Pin background & llama.cpp CPU threads
 
-# Speculative prefetch while user speaks -> ~0.2 ms cache-hit recall on final ASR text
 session.prefetch("What port does svc-auth use?")
 for delta in session.chat_stream("What port does svc-auth use?"):
     print(delta, end="", flush=True)      # Enqueues turn asynchronously (~2 us)
 
-# Cooperative GPU yield for host TTS (yields at <= 8-doc rerank chunk boundary)
-session.pause()
+session.pause()                           # Yield GPU at <= 8-doc rerank chunk boundary
 # ... host GPU workload ...
 session.resume()
 
-# Manager -> Ephemeral 1M Worker Subagent handoff (src=T locked)
 brief = session.build_subagent_brief("Refactor auth middleware in repo-core")
 session.ingest_subagent_report("Refactor auth middleware", "Updated auth/jwt.py:42; pytest 48/48 passed.")
-
-# Persist & reload fixed-byte snapshot (.npz, 100% C++ <-> Python compatible)
 session.save("runs/my_brain.npz")
 session.close()
 ```
 
-### 4. CLI & Glass-Box WebUI
-
 ```bash
-# Inspect exact 5-zone byte budgets across any capacity tiers
 memkernel layout --kb 32 128 512 1024 4096
-
-# Run static AST elegance audit (verifies re.* <= 15 and 0 dynamic hints)
 memkernel audit
-
-# Launch Glass-Box WebUI (live capacity / window_k / model / NoMem compare / Reranker trace)
 memkernel ui --config configs/default_128kb.json --port 8847
-
-# Run pure-CPU test suite
-pytest
+python scripts/bench_realtime.py --precision q8_0 --device gpu
+python scripts/bench_inference.py
 ```
 
 ---
 
-## Configuration Knobs Reference
+## Benchmarks & Documentation
 
-| Group | Key Parameters | Effect |
-| :--- | :--- | :--- |
-| **`store`** | `capacity_kb` (`>= 32`), `m_dense`, `k_cand`, `k_one_hop_reserve`, `tau_rel`, `read_token_budget`, `low_water_online`, `low_water_sleep` | Configurable physical byte budget, retrieval breadth, proportional 1-hop reserve, reranker gate threshold, and recall token budget |
-| **`llm`** | `provider`, `base_url`, `model`, `api_key_env`, `reasoning_effort`, `json_schema_mode` (`strict`/`json_object`/`prompt`), `use_cache`, `enforce_go_billing` | C++ `libcurl` HTTP/SSE client with SHA-256 disk cache, JSONL audit log, and optional OpenCode Go circuit breaker |
-| **`retrieval`** | `backend` (`llama_cpp`/`openai_api`/`cpu_hash`), `embed_model`, `rerank_model`, `n_gpu_layers`, `rerank_chunk_size`, `n_threads` | Local `llama.cpp` GPU/AVX2 GGUF models (BF16/Q8_0), cloud embeddings API, or pure CPU hash |
-| **`ops`** | `evict_chunk`, `k_ctx`, `sleep_max_clusters`, `tool_extract_enabled`, `provenance_check`, `model` | Micro-batch frequency, sleep intensity, optional cheaper model for background memory ops |
-| **`session`** | `persona_prompt`, `persona_prompt_file`, `caller_system`, `window_k`, `profile_max_user`, `profile_max_ai`, `max_recalled_items`, `read_token_budget`, `reply_max_tokens`, `auto_sleep_min_turns`, `auto_sleep_pressure`, `auto_sleep_idle_seconds` | Customizable persona prompt, per-turn prompt size, real-time prefetch/pause/streaming, and non-blocking background writes & sleep |
-
----
-
-## Roadmap
-
-- [x] Configurable fixed-byte 5-zone semantic paging kernel with 8 invariants & `U > T > A` lock
-- [x] Universal OpenAI-compatible + local `llama.cpp` / vLLM + OpenCode Go backends
-- [x] Auto-sleep consolidation (`turns + pressure` & optional idle/async trigger)
-- [x] First-class Manager + Ephemeral 1M Subagent handoff API (`build_subagent_brief` / `ingest_subagent_report`)
-- [x] Glass-Box WebUI & CLI (`memkernel`)
-- [x] Native C++ core library (`libmemkernel.so`), pure-C11 ABI (`include/memkernel.h`), `llama.cpp` inference (GPU & CPU AVX2, BF16/Q8_0), async write queue, and real-time voice interfaces (`prefetch`/`recall`/`pause`/`resume`/GPU priority/CPU affinity)
-- [x] Full LoCoMo 10-dialogue (1,986 QAs) regression verified across Exact Replay (`+0.00 pp`), live `llama.cpp` BF16, and Q8_0 (`+0.45 pp`, `1.71 GB` VRAM)
-- [ ] Full public benchmark runs & leaderboard report on **LongMemEval-S** and **SWE-Bench-CL** (vs Mem0, Letta, Zep, Full-Context, 85% Auto-Compaction)
+- [`docs/v05_ring0_math.md`](docs/v05_ring0_math.md) — v0.5 Ring-0 mathematical architecture & official LoCoMo Full-10 / LongMemEval-S pilot100 & Full-500 report
+- [`docs/c_api.md`](docs/c_api.md) — Pure-C11 ABI reference, host model provider modes, and Windows/Linux build & link guide
+- [`benchmarks/README.md`](benchmarks/README.md) — Fair evaluation harnesses for LongMemEval-S, LoCoMo, and SWE-Bench-CL
 
 ## License
 

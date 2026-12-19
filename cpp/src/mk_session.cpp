@@ -2,6 +2,7 @@
 #include "mk_text.hpp"
 
 #include <chrono>
+#include <type_traits>
 
 namespace mk {
 
@@ -11,6 +12,15 @@ namespace {
 
 double steady_sec() {
     return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+template <typename HandleT>
+std::uintptr_t native_handle_to_uintptr(HandleT h) {
+    if constexpr (std::is_pointer_v<HandleT>) {
+        return reinterpret_cast<std::uintptr_t>(h);
+    } else {
+        return static_cast<std::uintptr_t>(h);
+    }
 }
 
 }  // namespace
@@ -386,10 +396,10 @@ bool Session::set_cpu_affinity(const std::vector<int32_t> & cpus, int32_t n_thre
     bool ok = true;
     if (!cpus.empty()) {
         if (worker_.joinable()) {
-            ok = apply_thread_cpu_affinity(static_cast<std::uintptr_t>(worker_.native_handle()), cpus) && ok;
+            ok = apply_thread_cpu_affinity(native_handle_to_uintptr(worker_.native_handle()), cpus) && ok;
         }
         if (pf_thread_.joinable()) {
-            ok = apply_thread_cpu_affinity(static_cast<std::uintptr_t>(pf_thread_.native_handle()), cpus) && ok;
+            ok = apply_thread_cpu_affinity(native_handle_to_uintptr(pf_thread_.native_handle()), cpus) && ok;
         }
     }
     if (store_) {

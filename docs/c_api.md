@@ -1,45 +1,82 @@
-# MemKernel C11 API & Embedding Guide (`libmemkernel`)
+# MemKernel C11 API & Dual-Platform Embedding Guide (`libmemkernel` / `memkernel.dll`)
 
-`libmemkernel.so` provides a stable, pure-C11 ABI ([`include/memkernel.h`](../include/memkernel.h)) with:
-- **Zero C++ types** in the public header (verified with `gcc -std=c11 -Wall -Wextra -Werror -Wpedantic`).
+MemKernel provides a stable, pure-C11 ABI ([`include/memkernel.h`](../include/memkernel.h)) that builds natively on **Windows (MSVC + CUDA + WinHTTP)** and **Linux / WSL2 (GCC/Clang + CUDA + libcurl)** with **zero third-party runtime DLL dependencies** (compression uses vendored `miniz`, HTTP/HTTPS/SSE uses native WinHTTP on Windows and `dlopen("libcurl.so.4")` on Linux):
+
+- **Zero C++ types** in the public header (verified with MSVC `/std:c11 /W4 /WX` and GCC `-std=c11 -Wall -Wextra -Werror -Wpedantic`).
 - **Opaque handles** (`mk_store_t *`, `mk_session_t *`), structured status codes (`mk_status_t`), thread-local error messages (`mk_last_error()`), and full exception shielding (no C++ exceptions cross the ABI).
-- **Thread-safe concurrent reads & writes**: multiple readers execute concurrently via `std::shared_mutex` (locks are released during embedding/reranking), while `mk_session_ingest_turn()` executes extraction and sleep consolidation on a dedicated background FIFO thread without ever blocking reads.
-- **Host-provided models & shared CUDA context**: inject custom host callbacks (`tokenize`/`detokenize`/`embed`/`rerank`), borrow host-loaded `llama_model *` pointers, or let `libmemkernel` load GGUF models directly via `llama.cpp`.
-- **Real-time voice controls**: speculative `prefetch()`, cache-aware `recall()`, cooperative `pause()`/`resume()` yielding GPU every `<= 8` rerank candidates, CUDA stream priority (`MK_GPU_PRIO_LOW`/`NORMAL`/`HIGH`), and Linux CPU thread affinity.
+- **Thread-safe concurrent reads & writes**: multiple readers execute concurrently via `std::shared_mutex` (locks are released during embedding/reranking), while `mk_session_ingest_turn()` executes extraction, partial-omission residual audit, and sleep consolidation on a dedicated background FIFO thread without ever blocking reads.
+- **Host-provided models & shared CUDA context**: inject custom host callbacks (`tokenize`/`detokenize`/`embed`/`rerank`), borrow host-loaded `llama_model *` pointers, or let MemKernel load GGUF models directly via `llama.cpp`.
+- **Real-time voice controls**: speculative `prefetch()`, cache-aware `recall()`, cooperative `pause()`/`resume()` yielding GPU every `<= 8` rerank candidates, CUDA stream priority (`MK_GPU_PRIO_LOW`/`NORMAL`/`HIGH`), and Windows/Linux CPU thread affinity (`SetThreadAffinityMask` / `pthread_setaffinity_np`).
 
 ---
 
-## 1. Building & Linking
+## 1. Building & Linking (Isolated Windows & Linux Build Trees)
 
-### Build `llama.cpp` Fork and `libmemkernel.so` (Linux / WSL2)
+Both platforms share the exact same source tree with completely isolated build directories:
+- `llama.cpp`: `build-memkernel-win` (Windows) vs `build-memkernel` (Linux/WSL)
+- `MemKernel`: `build/win` (Windows) vs `build/linux` (Linux/WSL)
+
+### Option 1: Native Windows (MSVC x64 + CUDA + Ninja)
+
+Run from **x64 Native Tools Command Prompt for VS 2022** (or after `vcvars64.bat`) with CUDA Toolkit (`CUDA_PATH`) on `PATH`:
+
+```bat
+:: 1. Build llama.cpp shared libraries (CUDA + AVX2 no-VNNI)
+cmake -S ..\llama.cpp -B ..\llama.cpp\build-memkernel-win -G Ninja ^
+  -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON ^
+  -DGGML_CUDA=ON -DGGML_CUDA_GRAPHS=ON -DCMAKE_CUDA_ARCHITECTURES="86;120" ^
+  -DGGML_NATIVE=OFF -DGGML_AVX=ON -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON -DGGML_AVX_VNNI=OFF ^
+  -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_TOOLS=OFF -DLLAMA_CURL=OFF
+cmake --build ..\llama.cpp\build-memkernel-win --target llama ggml ggml-base ggml-cpu ggml-cuda -j
+
+:: 2. Build memkernel.dll, test_capi.exe, and Python extension (memkernel/_native*.pyd)
+cmake -S cpp -B build\win -G Ninja ^
+  -DCMAKE_BUILD_TYPE=Release ^
+  -DPython_EXECUTABLE=.venv-win\Scripts\python.exe ^
+  -DLLAMA_CPP_DIR=..\llama.cpp ^
+  -DLLAMA_CPP_BUILD_DIR=..\llama.cpp\build-memkernel-win
+cmake --build build\win -j
+
+:: 3. Verify pure-C11 ABI test
+set PATH=%CD%\build\win;%CD%\..\llama.cpp\build-memkernel-win\bin;%CUDA_PATH%\bin;%CUDA_PATH%\bin\x64;%PATH%
+build\win\test_capi.exe
+```
+
+Link a Windows C11 host binary:
+
+```bat
+cl /std:c11 /W4 /WX /Iinclude examples\c_embed_example.c build\win\memkernel.lib /Fe:build\win\c_embed_example.exe
+```
+
+### Option 2: Linux / WSL2 (GCC/Clang + CUDA + Ninja)
 
 ```bash
 # 1. Build llama.cpp (with AVX2 no-VNNI for broad CPU compatibility + CUDA SM 86/120)
-cmake -S /path/to/llama.cpp -B /path/to/llama.cpp/build-memkernel -G Ninja \
-  -DCMAKE_BUILD_TYPE=Release \
+cmake -S ../llama.cpp -B ../llama.cpp/build-memkernel -G Ninja \
+  -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON \
   -DGGML_CUDA=ON -DGGML_CUDA_GRAPHS=ON -DCMAKE_CUDA_ARCHITECTURES="86;120" \
   -DGGML_NATIVE=OFF -DGGML_AVX=ON -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON -DGGML_AVX_VNNI=OFF
-cmake --build /path/to/llama.cpp/build-memkernel --target llama ggml ggml-base ggml-cpu ggml-cuda -j
+cmake --build ../llama.cpp/build-memkernel --target llama ggml ggml-base ggml-cpu ggml-cuda -j
 
 # 2. Build libmemkernel.so, test_capi, and Python bindings (memkernel/_native*.so)
-cmake -S cpp -B cpp/build -G Ninja \
+cmake -S cpp -B build/linux -G Ninja \
   -DCMAKE_BUILD_TYPE=Release \
-  -DLLAMA_CPP_DIR=/path/to/llama.cpp \
-  -DLLAMA_CPP_BUILD_DIR=/path/to/llama.cpp/build-memkernel
-cmake --build cpp/build -j
+  -DLLAMA_CPP_DIR=../llama.cpp \
+  -DLLAMA_CPP_BUILD_DIR=../llama.cpp/build-memkernel
+cmake --build build/linux -j
 
 # 3. Verify pure-C11 ABI test
-./cpp/build/test_capi
+./build/linux/test_capi
 ```
 
-### Link a C11 Host Binary
+Link a Linux C11 host binary:
 
 ```bash
 gcc -std=c11 -Wall -Wextra -Werror \
     -Iinclude examples/c_embed_example.c \
-    -Lcpp/build \
-    -Wl,-rpath,'$ORIGIN/../cpp/build:/path/to/llama.cpp/build-memkernel/bin' \
-    -lmemkernel -lm -o c_embed_example
+    -Lbuild/linux \
+    -Wl,-rpath,'$ORIGIN/../build/linux:../llama.cpp/build-memkernel/bin' \
+    -lmemkernel -lm -o build/linux/c_embed_example
 ```
 
 ---
@@ -50,9 +87,9 @@ Initialize with `mk_model_provider_t prov = mk_model_provider_default();` and ch
 
 | Mode | Fields to Set | Ownership & GPU Coexistence |
 |---|---|---|
-| **Option A — Host Callbacks** | `user_data`, `tokenize`, `detokenize`, `embed`, `rerank` | Host executes inference on its own engine, CUDA stream, and scheduler; `libmemkernel` loads zero models. See [`examples/host_model_example.c`](../examples/host_model_example.c). |
-| **Option B — Borrowed `llama_model *`** | `borrowed_embed_llama_model`, `borrowed_rerank_llama_model`, `n_gpu_layers`, `rerank_chunk_size` | Shares host-loaded GGUF weights and CUDA context without duplicating VRAM. `libmemkernel` never frees borrowed `llama_model *`. |
-| **Option C — Built-in GGUF Paths** | `embed_gguf_path`, `rerank_gguf_path`, `n_gpu_layers` (`999` GPU / `0` CPU AVX2), `rerank_chunk_size` (default `8`), `n_threads`, `flash_attn` | `libmemkernel` loads and owns both `llama.cpp` models internally (shared-prefix KV copy + 2-row yes/no head). See [`examples/c_embed_example.c`](../examples/c_embed_example.c). |
+| **Option A — Host Callbacks** | `user_data`, `tokenize`, `detokenize`, `embed`, `rerank` | Host executes inference on its own engine, CUDA stream, and scheduler; MemKernel loads zero models. See [`examples/host_model_example.c`](../examples/host_model_example.c). |
+| **Option B — Borrowed `llama_model *`** | `borrowed_embed_llama_model`, `borrowed_rerank_llama_model`, `n_gpu_layers`, `rerank_chunk_size` | Shares host-loaded GGUF weights and CUDA context without duplicating VRAM. MemKernel never frees borrowed `llama_model *`. |
+| **Option C — Built-in GGUF Paths** | `embed_gguf_path`, `rerank_gguf_path`, `n_gpu_layers` (`999` GPU / `0` CPU AVX2), `rerank_chunk_size` (default `8`), `n_threads`, `flash_attn` | MemKernel loads and owns both `llama.cpp` models internally (shared-prefix KV copy + 2-row yes/no head). See [`examples/c_embed_example.c`](../examples/c_embed_example.c). |
 
 ### Callback Buffer Contracts
 - `tokenize(ud, text, out_ids, max_ids, out_n_ids)`: always writes the full token count to `*out_n_ids`; writes into `out_ids` when `out_ids != NULL && max_ids >= *out_n_ids`. Return `0` on success.
@@ -74,7 +111,7 @@ Initialize with `mk_model_provider_t prov = mk_model_provider_default();` and ch
 - `mk_status_t mk_store_create(const mk_store_config_t * cfg, const mk_model_provider_t * provider, mk_store_t ** out_store);`
 - `mk_status_t mk_store_from_file(const char * npz_path, const mk_model_provider_t * provider, const mk_store_config_t * overrides, mk_store_t ** out_store);`
 - `void mk_store_destroy(mk_store_t * store);`
-- Persistence (100% compatible with Python NumPy `.npz`): `mk_store_save()`, `mk_store_load()`.
+- Persistence (100% compatible with Python NumPy `.npz`, zero external `zlib` dependency): `mk_store_save()`, `mk_store_load()`.
 - Writes & Trust Lock (`U > T > A`): `mk_store_write_item()`, `mk_store_supersede_items()`, `mk_store_delete_item()`, `mk_store_write_style_focus()`, `mk_store_advance_day()`.
 - Read Path: `mk_store_read(store, query, opts, profile_max_user, profile_max_ai, &res)` -> free with `mk_read_result_free(&res)`.
 - Inspection: `mk_store_get_layout()`, `mk_store_verify_invariants()`, `mk_store_pressure()`, `mk_store_snapshot_hash()`, `mk_store_usage_json()` (free string with `mk_string_free()`).
@@ -88,8 +125,8 @@ Initialize with `mk_model_provider_t prov = mk_model_provider_default();` and ch
   3. `mk_session_recall(sess, final_text, record_hits, max_items, token_budget, &res)` — returns immediately (`~0.2 ms`, `res.cache_hit == true`) when `final_text` matches the cached prefetch and the store has not mutated; otherwise runs fresh recall (`res.cache_hit == false`). Free with `mk_read_result_free(&res)`.
   4. `mk_session_ingest_turn(sess, user, assistant, tool, day, sleep_on_day_change)` — pushes turn to the background FIFO write worker and returns immediately (`~2 µs`).
   5. `mk_session_pause(sess)` / `mk_session_resume(sess)` / `mk_session_is_paused(sess)` — `pause()` stops new GPU submissions and returns once the current `<= 8`-doc chunk yields the GPU (`~6–9 ms` on GPU).
-  6. `mk_session_set_gpu_priority(sess, MK_GPU_PRIO_LOW | MK_GPU_PRIO_NORMAL | MK_GPU_PRIO_HIGH)` — sets CUDA stream priority (`cudaStreamCreateWithPriority`).
-  7. `mk_session_set_cpu_affinity(sess, cpus, n_cpus, n_threads)` — pins worker, prefetch, and `llama.cpp` `ggml_threadpool` threads to the given CPU core mask.
+  6. `mk_session_set_gpu_priority(sess, MK_GPU_PRIO_LOW | MK_GPU_PRIO_NORMAL | MK_GPU_PRIO_HIGH)` — sets CUDA stream priority (`cudaStreamCreateWithPriority`) via `ggml-cuda.dll` / `libggml-cuda.so`.
+  7. `mk_session_set_cpu_affinity(sess, cpus, n_cpus, n_threads)` — pins worker, prefetch, and `llama.cpp` `ggml_threadpool` threads to the given CPU core mask (`SetThreadAffinityMask` on Windows, `pthread_setaffinity_np` on Linux).
 - **Lifecycle & Persistence**: `mk_session_drain()`, `mk_session_pending_queue()`, `mk_session_advance_day()`, `mk_session_end_day()`, `mk_session_end_session()`, `mk_session_save()`, `mk_session_load()`, `mk_session_snapshot_hash()`.
 
 ---
@@ -100,16 +137,18 @@ Three pre-tuned real-time voice configs live under [`configs/`](../configs/):
 
 | File | `k_cand` | `m_dense` | `k_one_hop_reserve` | `max_recalled_items` | `rerank_chunk_size` | Notes |
 |---|---:|---:|---:|---:|---:|---|
-| [`configs/voice_k32.json`](../configs/voice_k32.json) | 32 | 32 | 8 | 14 | 8 | Recommended GPU tier (`Q8_0`, 1.7 GB VRAM) |
-| [`configs/voice_k16.json`](../configs/voice_k16.json) | 16 | 16 | 4 | 10 | 8 | Balanced GPU tier (~47 ms miss / ~0.2 ms hit) |
-| [`configs/voice_k8.json`](../configs/voice_k8.json) | 8 | 8 | 2 | 6 | 8 | Ultra-low-latency GPU (~30 ms miss) or CPU AVX2 fallback |
+| [`configs/voice_k32.json`](../configs/voice_k32.json) | 32 | 32 | 8 | 14 | 8 | Recommended GPU tier (`Q8_0`, ~1.7 GB VRAM) |
+| [`configs/voice_k16.json`](../configs/voice_k16.json) | 16 | 16 | 4 | 10 | 8 | Balanced GPU tier |
+| [`configs/voice_k8.json`](../configs/voice_k8.json) | 8 | 8 | 2 | 6 | 8 | Ultra-low-latency GPU or CPU AVX2 fallback |
 
-**Critical invariant**: Always scale `k_one_hop_reserve` proportionally with `k_cand` (`k_cand / 4`, strictly `< k_cand`) so 1-hop graph neighbors never crowd out dense semantic candidates during candidate merging, and keep `max_recalled_items <= k_cand`.
+**Critical invariant**: Always keep `k_one_hop_reserve < k_cand` (e.g. `k_cand / 4`) and `max_recalled_items <= k_cand`.
 
 ---
 
-## 5. Runnable Examples
+## 5. Runnable Examples & Benchmarks
 
 - C11 standalone embed + voice prefetch/recall/pause: [`examples/c_embed_example.c`](../examples/c_embed_example.c)
 - C11 host-provided models (callbacks + borrowed `llama_model *` pattern): [`examples/host_model_example.c`](../examples/host_model_example.c)
 - Python real-time voice loop (`prefetch` → `recall` → `chat_stream` → `pause`/`resume`): [`examples/py_realtime_example.py`](../examples/py_realtime_example.py)
+- Inference micro-benchmark (GPU BF16/Q8_0 + CPU AVX2): [`scripts/bench_inference.py`](../scripts/bench_inference.py)
+- End-to-end real-time recall & pause benchmark: [`scripts/bench_realtime.py`](../scripts/bench_realtime.py)

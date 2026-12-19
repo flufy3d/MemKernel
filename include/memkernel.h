@@ -9,8 +9,14 @@
 extern "C" {
 #endif
 
-#if defined(_WIN32) && !defined(__GNUC__)
-#  define MK_API __declspec(dllexport)
+#if defined(_WIN32)
+#  if defined(MK_BUILDING_DLL)
+#    define MK_API __declspec(dllexport)
+#  elif defined(MK_STATIC)
+#    define MK_API
+#  else
+#    define MK_API __declspec(dllimport)
+#  endif
 #elif defined(__GNUC__) && __GNUC__ >= 4
 #  define MK_API __attribute__((visibility("default")))
 #else

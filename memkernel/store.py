@@ -16,7 +16,7 @@ import numpy as np
 
 from . import _native as _N
 from . import common as C
-from .config import StoreConfig, default_tx_bytes
+from .config import StoreConfig
 
 # ---------------------------------------------------------------- Physical byte constants
 TOKEN_BYTES = 3
@@ -30,7 +30,6 @@ ITEM_ENTRY_BYTES = 28
 ENT_ENTRY_BYTES = 14
 NAME_BYTES_PER_ENT = 15
 EDGE_ENTRY_BYTES = 4
-REF_TX_BYTES = 2816
 
 NONE16 = 0xFFFF
 MAX_TOKEN_ID = (1 << 24) - 1
@@ -96,9 +95,6 @@ class ItemStatus(IntEnum):
     ACTIVE = 1
 
 
-_SRC_RANK = {ItemSrc.U: 3, ItemSrc.T: 2, ItemSrc.A: 1}
-
-
 def pack_meta(src: ItemSrc, owner: ItemOwner, tier: ItemTier) -> int:
     return (int(src) & 0x3) | ((int(owner) & 0x3) << 2) | ((int(tier) & 0x3) << 4)
 
@@ -131,22 +127,6 @@ def as_tier(v) -> ItemTier:
         k = v.strip().upper()
         return ItemTier[k] if k in ItemTier.__members__ else ItemTier.EVENT
     return ItemTier(int(v))
-
-
-def src_rank(src) -> int:
-    return _SRC_RANK[as_src(src)]
-
-
-def can_override(new_src, old_src) -> bool:
-    return src_rank(new_src) >= src_rank(old_src)
-
-
-def pack_ts(day: int, tick: int) -> int:
-    return ((max(0, min(MAX_DAY, int(day))) << DAY_SHIFT) | (int(tick) & TICK_MASK))
-
-
-def unpack_ts(ts: int) -> tuple[int, int]:
-    return int(ts) >> DAY_SHIFT, int(ts) & TICK_MASK
 
 
 # ---------------------------------------------------------------- Layout & ReadHit

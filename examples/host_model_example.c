@@ -1,6 +1,6 @@
 /* Host-Provided Models Example (pure C11):
  * Demonstrates how any C/C++ host application supplies its OWN embedding/reranker models,
- * CUDA context, and GPU scheduler to libmemkernel.so via:
+ * CUDA context, and GPU scheduler to libmemkernel (memkernel.dll / libmemkernel.so) via:
  *   - Option A: Host callbacks (`mk_model_provider_t.{tokenize,detokenize,embed,rerank}`), OR
  *   - Option B: Borrowed `llama_model *` pointers (`borrowed_embed_llama_model`,
  *               `borrowed_rerank_llama_model`) when the host already loaded GGUF models in llama.cpp.
@@ -8,9 +8,14 @@
  * Build & run (Linux / WSL2):
  *   gcc -std=c11 -Wall -Wextra -Werror \
  *       -Iinclude examples/host_model_example.c \
- *       -Lcpp/build -Wl,-rpath,'$ORIGIN/../cpp/build:/mnt/d/Projects/llama.cpp/build-memkernel/bin' \
- *       -lmemkernel -lm -o /tmp/host_model_example
- *   /tmp/host_model_example
+ *       -Lbuild/linux -Wl,-rpath,'$ORIGIN/../build/linux:../llama.cpp/build-memkernel/bin' \
+ *       -lmemkernel -lm -o build/linux/host_model_example
+ *   ./build/linux/host_model_example
+ *
+ * Build & run (Windows MSVC x64 Native Tools):
+ *   cl /std:c11 /W4 /WX /Iinclude examples/host_model_example.c build/win/memkernel.lib /Fe:build/win/host_model_example.exe
+ *   set PATH=%CD%\build\win;%CD%\..\llama.cpp\build-memkernel-win\bin;%CUDA_PATH%\bin;%PATH%
+ *   build\win\host_model_example.exe
  */
 #include "memkernel.h"
 

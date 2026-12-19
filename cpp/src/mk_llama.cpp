@@ -12,7 +12,15 @@
 #include <stdexcept>
 #include <thread>
 
-#ifdef __linux__
+#ifdef _WIN32
+#  ifndef WIN32_LEAN_AND_MEAN
+#    define WIN32_LEAN_AND_MEAN
+#  endif
+#  ifndef NOMINMAX
+#    define NOMINMAX
+#  endif
+#  include <windows.h>
+#elif defined(__linux__)
 #  include <dlfcn.h>
 #  include <pthread.h>
 #  include <sched.h>
@@ -191,8 +199,24 @@ using CudaGetPrioFn = int (*)(void);
 using TpNewFn = struct ggml_threadpool * (*)(struct ggml_threadpool_params *);
 using TpFreeFn = void (*)(struct ggml_threadpool *);
 
+#ifdef _WIN32
+constexpr const char * kGgmlCudaLib = "ggml-cuda.dll";
+constexpr const char * kGgmlCpuLib  = "ggml-cpu.dll";
+#else
+constexpr const char * kGgmlCudaLib = "libggml-cuda.so";
+constexpr const char * kGgmlCpuLib  = "libggml-cpu.so";
+#endif
+
 void * resolve_sym_optional(const char * lib_name, const char * sym_name) {
-#ifdef __linux__
+#ifdef _WIN32
+    if (!lib_name || !sym_name) return nullptr;
+    HMODULE h = GetModuleHandleA(lib_name);
+    if (!h) {
+        h = LoadLibraryA(lib_name);
+    }
+    if (!h) return nullptr;
+    return reinterpret_cast<void *>(GetProcAddress(h, sym_name));
+#elif defined(__linux__)
     void * sym = dlsym(RTLD_DEFAULT, sym_name);
     if (sym) return sym;
     if (lib_name) {
@@ -200,15 +224,16 @@ void * resolve_sym_optional(const char * lib_name, const char * sym_name) {
         if (!h) h = dlopen(lib_name, RTLD_LAZY | RTLD_LOCAL);
         if (h) return dlsym(h, sym_name);
     }
+    return nullptr;
 #else
     (void)lib_name;
     (void)sym_name;
-#endif
     return nullptr;
+#endif
 }
 
 struct ggml_threadpool * create_pinned_threadpool(const std::vector<int32_t> & cpus, int32_t n_threads) {
-    auto fn_new = reinterpret_cast<TpNewFn>(resolve_sym_optional("libggml-cpu.so", "ggml_threadpool_new"));
+    auto fn_new = reinterpret_cast<TpNewFn>(resolve_sym_optional(kGgmlCpuLib, "ggml_threadpool_new"));
     if (!fn_new) return nullptr;
     int32_t nt = n_threads > 0 ? n_threads : (!cpus.empty() ? static_cast<int32_t>(cpus.size()) : resolve_threads(0));
     struct ggml_threadpool_params params = ggml_threadpool_params_default(nt);
@@ -230,7 +255,7 @@ struct ggml_threadpool * create_pinned_threadpool(const std::vector<int32_t> & c
 
 void destroy_pinned_threadpool(struct ggml_threadpool * tp) {
     if (!tp) return;
-    auto fn_free = reinterpret_cast<TpFreeFn>(resolve_sym_optional("libggml-cpu.so", "ggml_threadpool_free"));
+    auto fn_free = reinterpret_cast<TpFreeFn>(resolve_sym_optional(kGgmlCpuLib, "ggml_threadpool_free"));
     if (fn_free) fn_free(tp);
 }
 
@@ -240,7 +265,7 @@ bool set_gpu_priority(int32_t priority_level) {
     ensure_llama_backend_init();
     int32_t clamped = (priority_level < 0) ? -1 : ((priority_level > 0) ? 1 : 0);
     g_gpu_priority_level.store(clamped, std::memory_order_relaxed);
-    auto fn = reinterpret_cast<CudaSetPrioFn>(resolve_sym_optional("libggml-cuda.so", "ggml_backend_cuda_set_stream_priority"));
+    auto fn = reinterpret_cast<CudaSetPrioFn>(resolve_sym_optional(kGgmlCudaLib, "ggml_backend_cuda_set_stream_priority"));
     if (fn) {
         fn(clamped);
         return true;
@@ -249,13 +274,24 @@ bool set_gpu_priority(int32_t priority_level) {
 }
 
 int32_t get_gpu_priority() {
-    auto fn = reinterpret_cast<CudaGetPrioFn>(resolve_sym_optional("libggml-cuda.so", "ggml_backend_cuda_get_stream_priority"));
+    auto fn = reinterpret_cast<CudaGetPrioFn>(resolve_sym_optional(kGgmlCudaLib, "ggml_backend_cuda_get_stream_priority"));
     if (fn) return fn();
     return g_gpu_priority_level.load(std::memory_order_relaxed);
 }
 
 bool apply_thread_cpu_affinity(std::uintptr_t native_thread_handle, const std::vector<int32_t> & cpus) {
-#ifdef __linux__
+#ifdef _WIN32
+    if (cpus.empty() || native_thread_handle == 0) return false;
+    DWORD_PTR mask = 0;
+    const int max_bits = static_cast<int>(sizeof(DWORD_PTR) * 8);
+    for (int32_t c : cpus) {
+        if (c >= 0 && c < max_bits) {
+            mask |= (static_cast<DWORD_PTR>(1) << c);
+        }
+    }
+    if (mask == 0) return false;
+    return SetThreadAffinityMask(reinterpret_cast<HANDLE>(native_thread_handle), mask) != 0;
+#elif defined(__linux__)
     if (cpus.empty() || native_thread_handle == 0) return false;
     cpu_set_t set;
     CPU_ZERO(&set);

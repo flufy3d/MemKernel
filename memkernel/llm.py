@@ -1,7 +1,8 @@
 """Thin Python wrapper over native C++ OpenAI-compatible LLM client (`libmemkernel`).
 
-All HTTP/HTTPS transport (`libcurl`), retries/backoff, SSE streaming, OpenCode Go billing
-circuit breaker, SHA-256 disk caching, and JSONL audit logging run in C++ (`cpp/src/mk_llm.cpp`).
+All HTTP/HTTPS transport (native WinHTTP on Windows, `libcurl` on Linux), retries/backoff,
+SSE streaming, OpenCode Go billing circuit breaker, SHA-256 disk caching, and JSONL audit
+logging run in C++ (`cpp/src/mk_llm.cpp`).
 """
 from __future__ import annotations
 
@@ -15,7 +16,6 @@ from . import _native as _N
 from .config import LLMConfig
 
 OPENCODE_GO_BASE = "https://opencode.ai/inference/go"
-ALLOWED_GO_BILLING_SOURCES = ("go", "go-plus")
 
 BillingViolationError = _N.BillingViolationError
 LLMRequestError = _N.LLMRequestError
@@ -37,42 +37,6 @@ class LLMResponse:
     latency_ms: float = 0.0
     from_cache: bool = False
     raw_usage: dict = field(default_factory=dict)
-
-    def to_cache_dict(self) -> dict:
-        return {
-            "content": self.content,
-            "model": self.model,
-            "finish_reason": self.finish_reason,
-            "tool_calls": self.tool_calls,
-            "prompt_tokens": self.prompt_tokens,
-            "completion_tokens": self.completion_tokens,
-            "reasoning_tokens": self.reasoning_tokens,
-            "cached_tokens": self.cached_tokens,
-            "billing_source": self.billing_source,
-            "cost": self.cost,
-            "allowance_usd": self.allowance_usd,
-            "latency_ms": self.latency_ms,
-            "raw_usage": self.raw_usage,
-        }
-
-    @classmethod
-    def from_cache_dict(cls, d: dict) -> "LLMResponse":
-        return cls(
-            content=str(d.get("content", "")),
-            model=str(d.get("model", "")),
-            finish_reason=str(d.get("finish_reason", "stop")),
-            tool_calls=list(d.get("tool_calls") or []),
-            prompt_tokens=int(d.get("prompt_tokens", 0)),
-            completion_tokens=int(d.get("completion_tokens", 0)),
-            reasoning_tokens=int(d.get("reasoning_tokens", 0)),
-            cached_tokens=int(d.get("cached_tokens", 0)),
-            billing_source=str(d.get("billing_source", "")),
-            cost=float(d.get("cost", 0.0)),
-            allowance_usd=float(d.get("allowance_usd", 0.0)),
-            latency_ms=float(d.get("latency_ms", 0.0)),
-            from_cache=True,
-            raw_usage=dict(d.get("raw_usage") or {}),
-        )
 
 
 def _from_native_resp(r: _N.LLMResponse) -> LLMResponse:
@@ -183,12 +147,6 @@ class OpenAICompatibleClient:
     def _cache_key(payload: dict) -> str:
         blob = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
         return hashlib.sha256(blob.encode("utf-8")).hexdigest()
-
-    def _cache_file(self, model: str, key: str) -> Optional[Path]:
-        if self.cache_dir is None:
-            return None
-        safe_m = model.replace("/", "_").replace(":", "_")
-        return self.cache_dir / safe_m / f"{key[:2]}" / f"{key}.json"
 
     def get_usage(self) -> dict:
         return json.loads(self._native.get_usage_json())

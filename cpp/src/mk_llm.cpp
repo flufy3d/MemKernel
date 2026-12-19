@@ -1,9 +1,21 @@
 #include "mk_llm.hpp"
 #include "mk_text.hpp"
 
-#include <dlfcn.h>
+#ifdef _WIN32
+#  ifndef WIN32_LEAN_AND_MEAN
+#    define WIN32_LEAN_AND_MEAN
+#  endif
+#  ifndef NOMINMAX
+#    define NOMINMAX
+#  endif
+#  include <windows.h>
+#  include <winhttp.h>
+#else
+#  include <dlfcn.h>
+#endif
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
@@ -21,6 +33,92 @@ using json = nlohmann::json;
 
 namespace {
 
+#ifdef _WIN32
+// ================================================================ Native Windows WinHTTP transport
+std::wstring utf8_to_wide(const std::string & s) {
+    if (s.empty()) return L"";
+    int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0);
+    if (n <= 0) return L"";
+    std::wstring out(static_cast<size_t>(n), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), out.data(), n);
+    return out;
+}
+
+std::string wide_to_utf8(const std::wstring & ws) {
+    if (ws.empty()) return "";
+    int n = WideCharToMultiByte(CP_UTF8, 0, ws.data(), static_cast<int>(ws.size()), nullptr, 0, nullptr, nullptr);
+    if (n <= 0) return "";
+    std::string out(static_cast<size_t>(n), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, ws.data(), static_cast<int>(ws.size()), out.data(), n, nullptr, nullptr);
+    return out;
+}
+
+std::string win32_error_str(DWORD err) {
+    return "WinHTTP error " + std::to_string(static_cast<unsigned long>(err));
+}
+
+struct WinHttpHandle {
+    HINTERNET h = nullptr;
+    WinHttpHandle() = default;
+    explicit WinHttpHandle(HINTERNET handle) : h(handle) {}
+    ~WinHttpHandle() {
+        if (h) WinHttpCloseHandle(h);
+    }
+    WinHttpHandle(const WinHttpHandle &) = delete;
+    WinHttpHandle & operator=(const WinHttpHandle &) = delete;
+    HINTERNET get() const { return h; }
+    explicit operator bool() const { return h != nullptr; }
+};
+
+struct ParsedWinUrl {
+    bool is_https = false;
+    std::wstring host;
+    INTERNET_PORT port = INTERNET_DEFAULT_HTTP_PORT;
+    std::wstring path_and_query;
+};
+
+ParsedWinUrl parse_winhttp_url(const std::string & url) {
+    std::wstring url_w = utf8_to_wide(url);
+    std::vector<wchar_t> host_buf(url_w.size() + 2, L'\0');
+    std::vector<wchar_t> path_buf(url_w.size() + 2, L'\0');
+    std::vector<wchar_t> extra_buf(url_w.size() + 2, L'\0');
+
+    URL_COMPONENTS uc{};
+    uc.dwStructSize = sizeof(uc);
+    uc.lpszHostName = host_buf.data();
+    uc.dwHostNameLength = static_cast<DWORD>(host_buf.size());
+    uc.lpszUrlPath = path_buf.data();
+    uc.dwUrlPathLength = static_cast<DWORD>(path_buf.size());
+    uc.lpszExtraInfo = extra_buf.data();
+    uc.dwExtraInfoLength = static_cast<DWORD>(extra_buf.size());
+
+    if (!WinHttpCrackUrl(url_w.c_str(), static_cast<DWORD>(url_w.size()), 0, &uc)) {
+        throw LLMRequestError("invalid URL for WinHTTP: " + url + " (" + win32_error_str(GetLastError()) + ")");
+    }
+    ParsedWinUrl out;
+    out.is_https = (uc.nScheme == INTERNET_SCHEME_HTTPS);
+    out.host.assign(uc.lpszHostName, uc.dwHostNameLength);
+    out.port = uc.nPort;
+    out.path_and_query.assign(uc.lpszUrlPath, uc.dwUrlPathLength);
+    if (uc.dwExtraInfoLength > 0) {
+        out.path_and_query.append(uc.lpszExtraInfo, uc.dwExtraInfoLength);
+    }
+    if (out.path_and_query.empty()) out.path_and_query = L"/";
+    return out;
+}
+
+std::wstring build_winhttp_headers(const std::vector<std::string> & hdr_lines) {
+    std::wstring out;
+    for (const auto & h : hdr_lines) {
+        std::string low = h.substr(0, std::min<size_t>(11, h.size()));
+        for (char & c : low) if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+        if (low == "user-agent:") continue;
+        out += utf8_to_wide(h);
+        out += L"\r\n";
+    }
+    return out;
+}
+#else
 // ================================================================ Dynamic libcurl.so.4 loader
 // Standard frozen ABI values from <curl/curl.h>
 constexpr int kCurlGlobalDefault         = 3;
@@ -90,6 +188,7 @@ private:
         return a;
     }
 };
+#endif
 
 double monotonic_sec() {
     using clk = std::chrono::steady_clock;
@@ -99,10 +198,36 @@ double monotonic_sec() {
 std::string now_str() {
     std::time_t t = std::time(nullptr);
     std::tm tm_buf{};
+#ifdef _WIN32
+    localtime_s(&tm_buf, &t);
+#else
     localtime_r(&t, &tm_buf);
+#endif
     char buf[32];
     std::strftime(buf, sizeof(buf), "%Y-%m-%d %H:%M:%S", &tm_buf);
     return std::string(buf);
+}
+
+void setenv_no_overwrite(const std::string & k, const std::string & v) {
+#ifdef _WIN32
+    if (std::getenv(k.c_str()) == nullptr) {
+        _putenv_s(k.c_str(), v.c_str());
+    }
+#else
+    setenv(k.c_str(), v.c_str(), 0 /* do not overwrite existing */);
+#endif
+}
+
+void atomic_replace_file(const std::filesystem::path & tmp, const std::filesystem::path & dst) {
+#ifdef _WIN32
+    if (!MoveFileExW(tmp.c_str(), dst.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        std::error_code ec;
+        std::filesystem::remove(dst, ec);
+        std::filesystem::rename(tmp, dst);
+    }
+#else
+    std::filesystem::rename(tmp, dst);
+#endif
 }
 
 double py_round(double x, int nd) {
@@ -133,12 +258,13 @@ void load_dotenv_once() {
                 v = v.substr(1, v.size() - 2);
             }
             if (!k.empty() && !v.empty()) {
-                setenv(k.c_str(), v.c_str(), 0 /* do not overwrite existing */);
+                setenv_no_overwrite(k, v);
             }
         }
     });
 }
 
+#ifndef _WIN32
 size_t curl_write_string_cb(char * ptr, size_t size, size_t nmemb, void * userdata) {
     auto * out = static_cast<std::string *>(userdata);
     out->append(ptr, size * nmemb);
@@ -163,6 +289,7 @@ size_t curl_header_cb(char * ptr, size_t size, size_t nmemb, void * userdata) {
     }
     return total;
 }
+#endif
 
 bool ends_with(const std::string & s, const std::string & suffix) {
     return s.size() >= suffix.size() && s.compare(s.size() - suffix.size(), suffix.size(), suffix) == 0;
@@ -170,6 +297,62 @@ bool ends_with(const std::string & s, const std::string & suffix) {
 
 bool starts_with(const std::string & s, const std::string & prefix) {
     return s.size() >= prefix.size() && s.compare(0, prefix.size(), prefix) == 0;
+}
+
+struct SseStreamState {
+    std::string line_buf;
+    std::string full_content;
+    std::string model;
+    std::string finish_reason = "stop";
+    json usage = json::object();
+    std::string raw_err;
+    LLMClient::StreamDeltaFn on_delta;
+};
+
+void feed_sse_chunk(SseStreamState & st, const char * ptr, size_t total) {
+    st.line_buf.append(ptr, total);
+    if (st.raw_err.size() < 1000) {
+        st.raw_err.append(ptr, std::min<size_t>(total, 1000 - st.raw_err.size()));
+    }
+
+    size_t pos = 0;
+    while (true) {
+        auto nl = st.line_buf.find('\n', pos);
+        if (nl == std::string::npos) break;
+        std::string line = st.line_buf.substr(pos, nl - pos);
+        pos = nl + 1;
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (!starts_with(line, "data:")) continue;
+        std::string data = line.substr(5);
+        while (!data.empty() && data.front() == ' ') data.erase(data.begin());
+        if (data.empty() || data == "[DONE]") continue;
+        try {
+            json chunk = json::parse(data);
+            if (chunk.contains("model") && chunk["model"].is_string()) {
+                st.model = chunk["model"].get<std::string>();
+            }
+            if (chunk.contains("usage") && chunk["usage"].is_object()) {
+                st.usage = chunk["usage"];
+            }
+            if (chunk.contains("choices") && chunk["choices"].is_array() && !chunk["choices"].empty()) {
+                const auto & ch0 = chunk["choices"][0];
+                if (ch0.contains("finish_reason") && ch0["finish_reason"].is_string()) {
+                    st.finish_reason = ch0["finish_reason"].get<std::string>();
+                }
+                if (ch0.contains("delta") && ch0["delta"].is_object()) {
+                    const auto & delta = ch0["delta"];
+                    if (delta.contains("content") && delta["content"].is_string()) {
+                        std::string piece = delta["content"].get<std::string>();
+                        if (!piece.empty()) {
+                            st.full_content += piece;
+                            if (st.on_delta) st.on_delta(piece);
+                        }
+                    }
+                }
+            }
+        } catch (...) {}
+    }
+    if (pos > 0) st.line_buf.erase(0, pos);
 }
 
 }  // namespace
@@ -349,11 +532,20 @@ std::vector<std::string> LLMClient::build_headers(const std::string & session_id
 }
 
 json LLMClient::http_json(const std::string & url, const json * payload, const std::string & session_id) {
-    const auto & curl = CurlApi::get();
     const std::string body_str = payload ? payload->dump(-1, ' ', false, json::error_handler_t::replace) : "";
     const auto hdr_lines = build_headers(session_id);
     std::mt19937 rng(std::random_device{}());
     std::string last_err;
+
+#ifdef _WIN32
+    const ParsedWinUrl parsed = parse_winhttp_url(url);
+    const std::wstring ua_w = utf8_to_wide(cfg_.user_agent.empty() ? "memkernel/0.5" : cfg_.user_agent);
+    const std::wstring hdrs_w = build_winhttp_headers(hdr_lines);
+    const int timeout_ms = static_cast<int>(std::max(1000.0, cfg_.timeout_s * 1000.0));
+    const int connect_ms = std::min(15000, timeout_ms);
+#else
+    const auto & curl = CurlApi::get();
+#endif
 
     for (int attempt = 0; attempt <= cfg_.max_retries; ++attempt) {
         {
@@ -366,13 +558,95 @@ json LLMClient::http_json(const std::string & url, const json * payload, const s
             last_req_monotonic_ = monotonic_sec();
         }
 
+        std::string resp_body;
+        std::string retry_after;
+        long http_code = 0;
+        bool transport_ok = false;
+
+#ifdef _WIN32
+        WinHttpHandle hSession(WinHttpOpen(
+            ua_w.c_str(), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+            WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0
+        ));
+        if (!hSession) {
+            hSession.h = WinHttpOpen(
+                ua_w.c_str(), WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+                WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0
+            );
+        }
+        if (!hSession) {
+            last_err = win32_error_str(GetLastError());
+        } else {
+            WinHttpSetTimeouts(hSession.get(), connect_ms, connect_ms, timeout_ms, timeout_ms);
+            WinHttpHandle hConnect(WinHttpConnect(hSession.get(), parsed.host.c_str(), parsed.port, 0));
+            if (!hConnect) {
+                last_err = win32_error_str(GetLastError());
+            } else {
+                const wchar_t * verb = payload ? L"POST" : L"GET";
+                DWORD req_flags = parsed.is_https ? WINHTTP_FLAG_SECURE : 0;
+                WinHttpHandle hRequest(WinHttpOpenRequest(
+                    hConnect.get(), verb, parsed.path_and_query.c_str(), nullptr,
+                    WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, req_flags
+                ));
+                if (!hRequest) {
+                    last_err = win32_error_str(GetLastError());
+                } else {
+                    if (!hdrs_w.empty()) {
+                        WinHttpAddRequestHeaders(
+                            hRequest.get(), hdrs_w.c_str(), static_cast<DWORD>(hdrs_w.size()),
+                            WINHTTP_ADDREQ_FLAG_ADD | WINHTTP_ADDREQ_FLAG_REPLACE
+                        );
+                    }
+                    LPVOID send_ptr = (payload && !body_str.empty())
+                        ? const_cast<char *>(body_str.data())
+                        : WINHTTP_NO_REQUEST_DATA;
+                    DWORD send_len = payload ? static_cast<DWORD>(body_str.size()) : 0;
+                    if (!WinHttpSendRequest(hRequest.get(), WINHTTP_NO_ADDITIONAL_HEADERS, 0, send_ptr, send_len, send_len, 0) ||
+                        !WinHttpReceiveResponse(hRequest.get(), nullptr)) {
+                        last_err = win32_error_str(GetLastError());
+                    } else {
+                        DWORD status_dw = 0;
+                        DWORD status_sz = sizeof(status_dw);
+                        WinHttpQueryHeaders(
+                            hRequest.get(), WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                            WINHTTP_HEADER_NAME_BY_INDEX, &status_dw, &status_sz, WINHTTP_NO_HEADER_INDEX
+                        );
+                        http_code = static_cast<long>(status_dw);
+
+                        wchar_t ra_buf[64]{};
+                        DWORD ra_sz = sizeof(ra_buf);
+                        if (WinHttpQueryHeaders(
+                                hRequest.get(), WINHTTP_QUERY_RETRY_AFTER, WINHTTP_HEADER_NAME_BY_INDEX,
+                                ra_buf, &ra_sz, WINHTTP_NO_HEADER_INDEX) && ra_sz > 0) {
+                            retry_after = wide_to_utf8(std::wstring(ra_buf, ra_sz / sizeof(wchar_t)));
+                            while (!retry_after.empty() && (retry_after.back() == '\0' || retry_after.back() == ' ' || retry_after.back() == '\r' || retry_after.back() == '\n')) {
+                                retry_after.pop_back();
+                            }
+                        }
+
+                        transport_ok = true;
+                        char chunk[8192];
+                        DWORD n_read = 0;
+                        while (true) {
+                            if (!WinHttpReadData(hRequest.get(), chunk, sizeof(chunk), &n_read)) {
+                                transport_ok = false;
+                                last_err = win32_error_str(GetLastError());
+                                break;
+                            }
+                            if (n_read == 0) break;
+                            resp_body.append(chunk, static_cast<size_t>(n_read));
+                        }
+                    }
+                }
+            }
+        }
+#else
         CURL * easy = curl.easy_init();
         if (!easy) throw LLMRequestError("curl_easy_init failed");
 
         curl_slist * slist = nullptr;
         for (const auto & h : hdr_lines) slist = curl.slist_append(slist, h.c_str());
 
-        std::string resp_body;
         HeaderCapture hcap;
         const long timeout_ms = static_cast<long>(std::max(1000.0, cfg_.timeout_s * 1000.0));
 
@@ -395,13 +669,19 @@ json LLMClient::http_json(const std::string & url, const json * payload, const s
         }
 
         int rc = curl.easy_perform(easy);
-        long http_code = 0;
         curl.easy_getinfo(easy, kCurlinfoResponseCode, &http_code);
         curl.slist_free_all(slist);
         curl.easy_cleanup(easy);
 
-        if (rc != kCurleOk) {
+        if (rc == kCurleOk) {
+            transport_ok = true;
+            retry_after = std::move(hcap.retry_after);
+        } else {
             last_err = curl.easy_strerror(rc);
+        }
+#endif
+
+        if (!transport_ok) {
             if (attempt < cfg_.max_retries) {
                 std::uniform_real_distribution<double> jitter(0.1, 0.4);
                 double sleep_s = std::min(15.0, std::pow(1.5, attempt) + jitter(rng));
@@ -416,8 +696,9 @@ json LLMClient::http_json(const std::string & url, const json * payload, const s
                 attempt < cfg_.max_retries) {
                 double sleep_s = 0.0;
                 bool parsed_ra = false;
-                if (!hcap.retry_after.empty() && std::all_of(hcap.retry_after.begin(), hcap.retry_after.end(), ::isdigit)) {
-                    sleep_s = std::stod(hcap.retry_after);
+                if (!retry_after.empty() &&
+                    std::all_of(retry_after.begin(), retry_after.end(), [](unsigned char c) { return std::isdigit(c) != 0; })) {
+                    sleep_s = std::stod(retry_after);
                     parsed_ra = true;
                 }
                 if (!parsed_ra) {
@@ -453,66 +734,82 @@ LLMResponse LLMClient::http_stream(
     const std::string & req_model,
     const StreamDeltaFn & on_delta
 ) {
-    const auto & curl = CurlApi::get();
     const std::string body_str = payload.dump(-1, ' ', false, json::error_handler_t::replace);
     const auto hdr_lines = build_headers(session_id);
 
-    struct StreamState {
-        std::string line_buf;
-        std::string full_content;
-        std::string model;
-        std::string finish_reason = "stop";
-        json usage = json::object();
-        std::string raw_err;
-        StreamDeltaFn on_delta;
-    } state;
+    SseStreamState state;
     state.model = req_model;
     state.on_delta = on_delta;
 
+    long http_code = 0;
+    const double t0 = monotonic_sec();
+
+#ifdef _WIN32
+    const ParsedWinUrl parsed = parse_winhttp_url(url);
+    const std::wstring ua_w = utf8_to_wide(cfg_.user_agent.empty() ? "memkernel/0.5" : cfg_.user_agent);
+    const std::wstring hdrs_w = build_winhttp_headers(hdr_lines);
+    const int timeout_ms = static_cast<int>(std::max(1000.0, cfg_.timeout_s * 1000.0));
+    const int connect_ms = std::min(15000, timeout_ms);
+
+    WinHttpHandle hSession(WinHttpOpen(
+        ua_w.c_str(), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+        WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0
+    ));
+    if (!hSession) {
+        hSession.h = WinHttpOpen(
+            ua_w.c_str(), WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+            WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0
+        );
+    }
+    if (!hSession) throw LLMRequestError("stream request error: " + win32_error_str(GetLastError()));
+    WinHttpSetTimeouts(hSession.get(), connect_ms, connect_ms, timeout_ms, timeout_ms);
+
+    WinHttpHandle hConnect(WinHttpConnect(hSession.get(), parsed.host.c_str(), parsed.port, 0));
+    if (!hConnect) throw LLMRequestError("stream request error: " + win32_error_str(GetLastError()));
+
+    DWORD req_flags = parsed.is_https ? WINHTTP_FLAG_SECURE : 0;
+    WinHttpHandle hRequest(WinHttpOpenRequest(
+        hConnect.get(), L"POST", parsed.path_and_query.c_str(), nullptr,
+        WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, req_flags
+    ));
+    if (!hRequest) throw LLMRequestError("stream request error: " + win32_error_str(GetLastError()));
+
+    if (!hdrs_w.empty()) {
+        WinHttpAddRequestHeaders(
+            hRequest.get(), hdrs_w.c_str(), static_cast<DWORD>(hdrs_w.size()),
+            WINHTTP_ADDREQ_FLAG_ADD | WINHTTP_ADDREQ_FLAG_REPLACE
+        );
+    }
+    LPVOID send_ptr = !body_str.empty() ? const_cast<char *>(body_str.data()) : WINHTTP_NO_REQUEST_DATA;
+    DWORD send_len = static_cast<DWORD>(body_str.size());
+    if (!WinHttpSendRequest(hRequest.get(), WINHTTP_NO_ADDITIONAL_HEADERS, 0, send_ptr, send_len, send_len, 0) ||
+        !WinHttpReceiveResponse(hRequest.get(), nullptr)) {
+        throw LLMRequestError("stream request error: " + win32_error_str(GetLastError()));
+    }
+
+    DWORD status_dw = 0;
+    DWORD status_sz = sizeof(status_dw);
+    WinHttpQueryHeaders(
+        hRequest.get(), WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+        WINHTTP_HEADER_NAME_BY_INDEX, &status_dw, &status_sz, WINHTTP_NO_HEADER_INDEX
+    );
+    http_code = static_cast<long>(status_dw);
+
+    char chunk[4096];
+    DWORD n_read = 0;
+    while (true) {
+        if (!WinHttpReadData(hRequest.get(), chunk, sizeof(chunk), &n_read)) {
+            throw LLMRequestError("stream request error: " + win32_error_str(GetLastError()));
+        }
+        if (n_read == 0) break;
+        feed_sse_chunk(state, chunk, static_cast<size_t>(n_read));
+    }
+    const double lat_ms = (monotonic_sec() - t0) * 1000.0;
+#else
+    const auto & curl = CurlApi::get();
     auto sse_write_cb = [](char * ptr, size_t size, size_t nmemb, void * ud) -> size_t {
         const size_t total = size * nmemb;
-        auto * st = static_cast<StreamState *>(ud);
-        st->line_buf.append(ptr, total);
-        if (st->raw_err.size() < 1000) st->raw_err.append(ptr, std::min<size_t>(total, 1000 - st->raw_err.size()));
-
-        size_t pos = 0;
-        while (true) {
-            auto nl = st->line_buf.find('\n', pos);
-            if (nl == std::string::npos) break;
-            std::string line = st->line_buf.substr(pos, nl - pos);
-            pos = nl + 1;
-            if (!line.empty() && line.back() == '\r') line.pop_back();
-            if (!starts_with(line, "data:")) continue;
-            std::string data = line.substr(5);
-            while (!data.empty() && data.front() == ' ') data.erase(data.begin());
-            if (data.empty() || data == "[DONE]") continue;
-            try {
-                json chunk = json::parse(data);
-                if (chunk.contains("model") && chunk["model"].is_string()) {
-                    st->model = chunk["model"].get<std::string>();
-                }
-                if (chunk.contains("usage") && chunk["usage"].is_object()) {
-                    st->usage = chunk["usage"];
-                }
-                if (chunk.contains("choices") && chunk["choices"].is_array() && !chunk["choices"].empty()) {
-                    const auto & ch0 = chunk["choices"][0];
-                    if (ch0.contains("finish_reason") && ch0["finish_reason"].is_string()) {
-                        st->finish_reason = ch0["finish_reason"].get<std::string>();
-                    }
-                    if (ch0.contains("delta") && ch0["delta"].is_object()) {
-                        const auto & delta = ch0["delta"];
-                        if (delta.contains("content") && delta["content"].is_string()) {
-                            std::string piece = delta["content"].get<std::string>();
-                            if (!piece.empty()) {
-                                st->full_content += piece;
-                                if (st->on_delta) st->on_delta(piece);
-                            }
-                        }
-                    }
-                }
-            } catch (...) {}
-        }
-        if (pos > 0) st->line_buf.erase(0, pos);
+        feed_sse_chunk(*static_cast<SseStreamState *>(ud), ptr, total);
         return total;
     };
 
@@ -534,10 +831,8 @@ LLMResponse LLMClient::http_stream(
     curl.easy_setopt(easy, kCurloptPostFields, body_str.data());
     curl.easy_setopt(easy, kCurloptPostFieldSize, static_cast<long>(body_str.size()));
 
-    const double t0 = monotonic_sec();
     int rc = curl.easy_perform(easy);
     const double lat_ms = (monotonic_sec() - t0) * 1000.0;
-    long http_code = 0;
     curl.easy_getinfo(easy, kCurlinfoResponseCode, &http_code);
     curl.slist_free_all(slist);
     curl.easy_cleanup(easy);
@@ -545,6 +840,7 @@ LLMResponse LLMClient::http_stream(
     if (rc != kCurleOk) {
         throw LLMRequestError(std::string("stream request error: ") + curl.easy_strerror(rc));
     }
+#endif
     if (http_code < 200 || http_code >= 300) {
         throw LLMRequestError("HTTP " + std::to_string(http_code) + " from " + url + ": " + state.raw_err.substr(0, 500));
     }
@@ -719,7 +1015,7 @@ LLMResponse LLMClient::chat(const json & messages, const ChatRequestOptions & op
             std::ofstream ofs(tmp, std::ios::trunc);
             ofs << resp.to_cache_json().dump(-1, ' ', false, json::error_handler_t::replace);
         }
-        std::filesystem::rename(tmp, cp);
+        atomic_replace_file(tmp, cp);
     }
 
     record_audit(resp, sid, opts.tag);
@@ -810,7 +1106,7 @@ LLMResponse LLMClient::chat_stream(
             std::ofstream ofs(tmp, std::ios::trunc);
             ofs << resp.to_cache_json().dump(-1, ' ', false, json::error_handler_t::replace);
         }
-        std::filesystem::rename(tmp, cp);
+        atomic_replace_file(tmp, cp);
     }
     record_audit(resp, sid, opts.tag);
     return resp;

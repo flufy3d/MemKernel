@@ -1,4 +1,4 @@
-"""One-click Stage 1 benchmark script for development & target machines (e.g., i7-5820K AVX2 + RTX 3080 8GB).
+"""Cross-platform inference benchmark for MemKernel (Windows & Linux, GPU CUDA + CPU AVX2).
 
 Measures under clean, documented conditions (zero other GPU load):
 1. GPU BF16 & Q8_0 (if CUDA available):
@@ -28,9 +28,17 @@ if str(ROOT) not in sys.path:
 
 from memkernel import _native
 from memkernel import common as C
+from memkernel.embed import resolve_gguf_path
 
 
 def _cpu_model() -> str:
+    if sys.platform == "win32":
+        try:
+            import winreg
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"HARDWARE\DESCRIPTION\System\CentralProcessor\0") as k:
+                return str(winreg.QueryValueEx(k, "ProcessorNameString")[0]).strip()
+        except Exception:
+            pass
     try:
         for line in Path("/proc/cpuinfo").read_text(encoding="utf-8", errors="ignore").splitlines():
             if line.lower().startswith("model name"):
@@ -119,20 +127,24 @@ def bench_rerank(
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description="Stage 1 Target Machine Benchmark (GPU + CPU AVX2)")
-    ap.add_argument("--models-dir", default="data/models")
-    ap.add_argument("--corpus", default="runs/stage0_golden_v04b/embed_corpus.json")
-    ap.add_argument("--out", default="runs/stage1_target_bench.json")
+    ap = argparse.ArgumentParser(description="MemKernel Inference Benchmark (GPU BF16/Q8_0 + CPU AVX2)")
+    ap.add_argument("--models-dir", default=None, help="Optional explicit directory containing GGUF files")
+    ap.add_argument("--out", default="runs/bench_inference.json")
     ap.add_argument("--cpu-only", action="store_true")
+    ap.add_argument("--skip-cpu", action="store_true")
     args = ap.parse_args()
 
-    mdir = Path(args.models_dir)
-    if Path(args.corpus).exists():
-        corp = json.loads(Path(args.corpus).read_text(encoding="utf-8"))
-        queries, docs = corp["queries"][:60], corp["docs"][:256]
-    else:
-        queries = [f"What city did user move to and what port does svc-api-{i} listen on?" for i in range(60)]
-        docs = [f"[2023-06-{(i%28)+1:02d}] Service svc-api-{i} runs on port {8000+i} in cluster-{i%7} with auth token TK_{i:04d}." for i in range(256)]
+    def _find_model(fname: str) -> Path | None:
+        if args.models_dir:
+            p = Path(args.models_dir) / fname
+            return p if p.is_file() else None
+        try:
+            return resolve_gguf_path(fname)
+        except FileNotFoundError:
+            return None
+
+    queries = [f"What city did user move to and what port does svc-api-{i} listen on?" for i in range(60)]
+    docs = [f"[2023-06-{(i%28)+1:02d}] Service svc-api-{i} runs on port {8000+i} in cluster-{i%7} with auth token TK_{i:04d}." for i in range(256)]
 
     gpu = _native.query_gpu_mem_info()
     rep: dict[str, Any] = {
@@ -150,28 +162,29 @@ def main() -> None:
 
     if gpu.available and not args.cpu_only:
         for prec in ("bf16", "q8_0"):
-            ep = mdir / f"qwen3-embedding-0.6b-{prec}.gguf"
-            rp = mdir / f"qwen3-reranker-0.6b-{prec}.gguf"
-            if ep.exists():
+            ep = _find_model(f"qwen3-embedding-0.6b-{prec}.gguf")
+            rp = _find_model(f"qwen3-reranker-0.6b-{prec}.gguf")
+            if ep:
                 C.log(f"[Bench] GPU {prec} embed...")
                 rep["results"][f"embed_{prec}_gpu"] = bench_embed(ep, queries, n_gpu_layers=999, n_runs=50)
-            if rp.exists():
+            if rp:
                 for cs in (8, 32):
                     C.log(f"[Bench] GPU {prec} rerank chunk={cs}...")
                     rep["results"][f"rerank_{prec}_gpu_c{cs}"] = bench_rerank(
                         rp, queries, docs, n_gpu_layers=999, chunk_size=cs, ks=(8, 16, 24, 32), n_runs=30
                     )
 
-    ep_q8 = mdir / "qwen3-embedding-0.6b-q8_0.gguf"
-    rp_q8 = mdir / "qwen3-reranker-0.6b-q8_0.gguf"
-    if ep_q8.exists():
-        C.log("[Bench] CPU AVX2 q8_0 embed...")
-        rep["results"]["embed_q8_cpu"] = bench_embed(ep_q8, queries, n_gpu_layers=0, n_runs=15)
-    if rp_q8.exists():
-        C.log("[Bench] CPU AVX2 q8_0 rerank chunk=8 (k=8,16)...")
-        rep["results"]["rerank_q8_cpu_c8"] = bench_rerank(
-            rp_q8, queries, docs, n_gpu_layers=0, chunk_size=8, ks=(8, 16), n_runs=10
-        )
+    if not args.skip_cpu:
+        ep_q8 = _find_model("qwen3-embedding-0.6b-q8_0.gguf")
+        rp_q8 = _find_model("qwen3-reranker-0.6b-q8_0.gguf")
+        if ep_q8:
+            C.log("[Bench] CPU AVX2 q8_0 embed...")
+            rep["results"]["embed_q8_cpu"] = bench_embed(ep_q8, queries, n_gpu_layers=0, n_runs=15)
+        if rp_q8:
+            C.log("[Bench] CPU AVX2 q8_0 rerank chunk=8 (k=8,16)...")
+            rep["results"]["rerank_q8_cpu_c8"] = bench_rerank(
+                rp_q8, queries, docs, n_gpu_layers=0, chunk_size=8, ks=(8, 16), n_runs=10
+            )
 
     C.write_json(Path(args.out), rep)
     print(json.dumps(rep, ensure_ascii=False, indent=2))

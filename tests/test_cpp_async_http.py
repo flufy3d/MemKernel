@@ -1,4 +1,4 @@
-"""Stage 3 tests: C++ libcurl HTTP/SSE LLM client, cache key compat, Go billing guard, audit JSONL, & async queue."""
+"""Native C++ HTTP/SSE LLM client (WinHTTP on Windows, libcurl on Linux), cache key compat, Go billing guard, audit JSONL, & async queue."""
 from __future__ import annotations
 
 import json
@@ -9,12 +9,10 @@ from pathlib import Path
 
 import pytest
 
-from memkernel import _native as mk
 from memkernel.config import OpsConfig, SessionConfig, StoreConfig
 from memkernel.embed import CharTokenizer, HashEmbedder, LexReranker
 from memkernel.llm import BillingViolationError, OpenAICompatibleClient
 from memkernel.session import MemKernelSession
-from tests.ref_py.llm import OpenAICompatibleClient as RefPyLLM
 
 
 def _start_local_openai_server(chunks: list[str] | None = None):
@@ -85,9 +83,9 @@ def test_cpp_libcurl_http_cache_audit_and_sse_streaming(tmp_path: Path):
         assert not r1.from_cache
         assert len(received) == 1
 
-        # Verify exact cache key matches Python reference & 2nd call hits disk cache with 0 HTTP!
+        # Verify exact cache key matches Python SHA-256 key & 2nd call hits disk cache with 0 HTTP!
         payload = {"model": "test-model", "messages": msgs, "max_tokens": 64, "temperature": 0.0}
-        py_key = RefPyLLM._cache_key(payload)
+        py_key = OpenAICompatibleClient._cache_key(payload)
         assert (cache_dir / "test-model" / py_key[:2] / f"{py_key}.json").exists()
 
         r2 = client.chat(msgs, max_tokens=64, temperature=0.0, tag="cache_test")

@@ -1,6 +1,18 @@
 #include "mk_npz.hpp"
 
-#include <zlib.h>
+#ifndef MINIZ_NO_STDIO
+#  define MINIZ_NO_STDIO
+#endif
+#ifndef MINIZ_NO_ARCHIVE_APIS
+#  define MINIZ_NO_ARCHIVE_APIS
+#endif
+#ifndef MINIZ_NO_TIME
+#  define MINIZ_NO_TIME
+#endif
+#ifndef MINIZ_NO_ZLIB_COMPATIBLE_NAMES
+#  define MINIZ_NO_ZLIB_COMPATIBLE_NAMES
+#endif
+#include "miniz.h"
 
 #include <cstring>
 #include <fstream>
@@ -35,45 +47,45 @@ inline void wr_u32(std::vector<uint8_t> & buf, uint32_t v) {
 }
 
 std::vector<uint8_t> raw_deflate(const uint8_t * src, size_t len) {
-    z_stream zs{};
-    if (deflateInit2(&zs, Z_DEFAULT_COMPRESSION, Z_DEFLATED, -MAX_WBITS, 8, Z_DEFAULT_STRATEGY) != Z_OK) {
-        throw std::runtime_error("zlib deflateInit2 failed");
+    mz_stream zs{};
+    if (mz_deflateInit2(&zs, MZ_DEFAULT_COMPRESSION, MZ_DEFLATED, -MZ_DEFAULT_WINDOW_BITS, 8, MZ_DEFAULT_STRATEGY) != MZ_OK) {
+        throw std::runtime_error("miniz deflateInit2 failed");
     }
-    zs.next_in = const_cast<Bytef *>(reinterpret_cast<const Bytef *>(src));
-    zs.avail_in = static_cast<uInt>(len);
+    zs.next_in = src;
+    zs.avail_in = static_cast<unsigned int>(len);
 
     std::vector<uint8_t> out;
-    out.resize(deflateBound(&zs, static_cast<uLong>(len)) + 64);
-    zs.next_out = reinterpret_cast<Bytef *>(out.data());
-    zs.avail_out = static_cast<uInt>(out.size());
+    out.resize(static_cast<size_t>(mz_deflateBound(&zs, static_cast<mz_ulong>(len))) + 64);
+    zs.next_out = out.data();
+    zs.avail_out = static_cast<unsigned int>(out.size());
 
-    int rc = deflate(&zs, Z_FINISH);
-    size_t produced = zs.total_out;
-    deflateEnd(&zs);
-    if (rc != Z_STREAM_END) {
-        throw std::runtime_error("zlib deflate failed");
+    int rc = mz_deflate(&zs, MZ_FINISH);
+    size_t produced = static_cast<size_t>(zs.total_out);
+    mz_deflateEnd(&zs);
+    if (rc != MZ_STREAM_END) {
+        throw std::runtime_error("miniz deflate failed");
     }
     out.resize(produced);
     return out;
 }
 
 std::vector<uint8_t> raw_inflate(const uint8_t * src, size_t comp_len, size_t uncomp_len) {
-    z_stream zs{};
-    if (inflateInit2(&zs, -MAX_WBITS) != Z_OK) {
-        throw std::runtime_error("zlib inflateInit2 failed");
+    mz_stream zs{};
+    if (mz_inflateInit2(&zs, -MZ_DEFAULT_WINDOW_BITS) != MZ_OK) {
+        throw std::runtime_error("miniz inflateInit2 failed");
     }
-    zs.next_in = const_cast<Bytef *>(reinterpret_cast<const Bytef *>(src));
-    zs.avail_in = static_cast<uInt>(comp_len);
+    zs.next_in = src;
+    zs.avail_in = static_cast<unsigned int>(comp_len);
 
     std::vector<uint8_t> out(uncomp_len);
-    zs.next_out = reinterpret_cast<Bytef *>(out.data());
-    zs.avail_out = static_cast<uInt>(out.size());
+    zs.next_out = out.data();
+    zs.avail_out = static_cast<unsigned int>(out.size());
 
-    int rc = inflate(&zs, Z_FINISH);
-    size_t produced = zs.total_out;
-    inflateEnd(&zs);
-    if (rc != Z_STREAM_END || produced != uncomp_len) {
-        throw std::runtime_error("zlib inflate failed (size mismatch or corrupt stream)");
+    int rc = mz_inflate(&zs, MZ_FINISH);
+    size_t produced = static_cast<size_t>(zs.total_out);
+    mz_inflateEnd(&zs);
+    if (rc != MZ_STREAM_END || produced != uncomp_len) {
+        throw std::runtime_error("miniz inflate failed (size mismatch or corrupt stream)");
     }
     return out;
 }
@@ -199,9 +211,9 @@ void write_npz(const std::string & path, const std::map<std::string, NpyArray> &
             fname += ".npy";
         }
         std::vector<uint8_t> raw = encode_npy(kv.second);
-        uint32_t crc = static_cast<uint32_t>(crc32(0L, Z_NULL, 0));
+        uint32_t crc = static_cast<uint32_t>(mz_crc32(MZ_CRC32_INIT, nullptr, 0));
         if (!raw.empty()) {
-            crc = static_cast<uint32_t>(crc32(crc, raw.data(), static_cast<uInt>(raw.size())));
+            crc = static_cast<uint32_t>(mz_crc32(crc, raw.data(), raw.size()));
         }
         std::vector<uint8_t> comp = raw_deflate(raw.data(), raw.size());
         const uint16_t method = 8;  // DEFLATE

@@ -3,10 +3,18 @@
 #include "memkernel.h"
 
 #include <math.h>
-#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#ifdef _WIN32
+#  ifndef WIN32_LEAN_AND_MEAN
+#    define WIN32_LEAN_AND_MEAN
+#  endif
+#  include <windows.h>
+#else
+#  include <pthread.h>
+#endif
 
 #define CHECK(cond) do { \
     if (!(cond)) { \
@@ -72,7 +80,11 @@ typedef struct reader_arg {
     int iters;
 } reader_arg_t;
 
+#ifdef _WIN32
+static DWORD WINAPI reader_thread(LPVOID p) {
+#else
 static void * reader_thread(void * p) {
+#endif
     reader_arg_t * arg = (reader_arg_t *)p;
     mk_read_options_t ro = mk_read_options_default();
     ro.record_hits = false;
@@ -84,7 +96,11 @@ static void * reader_thread(void * p) {
         CHECK(res.recalled_block != NULL);
         mk_read_result_free(&res);
     }
+#ifdef _WIN32
+    return 0;
+#else
     return NULL;
+#endif
 }
 
 int main(void) {
@@ -137,7 +153,17 @@ int main(void) {
     /* Save & reload .npz, verify identical snapshot hash */
     char h1[65], h2[65];
     CHECK(mk_store_snapshot_hash(st, h1) == MK_OK);
-    const char * tmp_npz = "/tmp/test_capi_store.npz";
+    char tmp_npz[512];
+#ifdef _WIN32
+    {
+        char tdir[MAX_PATH];
+        DWORD n = GetTempPathA((DWORD)sizeof(tdir), tdir);
+        CHECK(n > 0 && n < (DWORD)sizeof(tdir));
+        snprintf(tmp_npz, sizeof(tmp_npz), "%stest_capi_store.npz", tdir);
+    }
+#else
+    snprintf(tmp_npz, sizeof(tmp_npz), "/tmp/test_capi_store.npz");
+#endif
     CHECK(mk_store_save(st, tmp_npz) == MK_OK);
 
     mk_store_t * st2 = NULL;
@@ -145,20 +171,34 @@ int main(void) {
     CHECK(mk_store_snapshot_hash(st2, h2) == MK_OK);
     CHECK(strcmp(h1, h2) == 0);
     mk_store_destroy(st2);
+    remove(tmp_npz);
 
     /* Concurrent reads while writer adds items */
-    pthread_t t1, t2;
     reader_arg_t rarg = { st, 40 };
+#ifdef _WIN32
+    HANDLE t1 = CreateThread(NULL, 0, reader_thread, &rarg, 0, NULL);
+    HANDLE t2 = CreateThread(NULL, 0, reader_thread, &rarg, 0, NULL);
+    CHECK(t1 != NULL && t2 != NULL);
+#else
+    pthread_t t1, t2;
     CHECK(pthread_create(&t1, NULL, reader_thread, &rarg) == 0);
     CHECK(pthread_create(&t2, NULL, reader_thread, &rarg) == 0);
+#endif
     for (int i = 0; i < 20; ++i) {
         char buf[128];
         snprintf(buf, sizeof(buf), "Concurrent event note #%d for svc-auth.", i);
         wo.tier = MK_TIER_EVENT;
         CHECK(mk_store_write_item(st, buf, &wo, &dummy) == MK_OK);
     }
+#ifdef _WIN32
+    CHECK(WaitForSingleObject(t1, INFINITE) == WAIT_OBJECT_0);
+    CHECK(WaitForSingleObject(t2, INFINITE) == WAIT_OBJECT_0);
+    CloseHandle(t1);
+    CloseHandle(t2);
+#else
     pthread_join(t1, NULL);
     pthread_join(t2, NULL);
+#endif
     CHECK(mk_store_verify_invariants(st) == MK_OK);
 
     mk_store_destroy(st);

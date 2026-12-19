@@ -22,17 +22,6 @@ import numpy as np
 from . import common as C
 from .config import RetrievalConfig
 
-RERANK_SYSTEM = (
-    "Judge whether the Document meets the requirements based on the Query and the Instruct provided. "
-    'Note that the answer can only be "yes" or "no".'
-)
-RERANK_PREFIX = f"<|im_start|>system\n{RERANK_SYSTEM}<|im_end|>\n<|im_start|>user\n"
-RERANK_SUFFIX = "<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"
-
-
-def rerank_body(instruction: str, query: str, doc: str) -> str:
-    return f"<Instruct>: {instruction}\n<Query>: {query}\n<Document>: {doc}"
-
 
 # ---------------------------------------------------------------- int8 quantization helpers
 def quantize_int8(v: np.ndarray) -> tuple[np.ndarray, float]:
@@ -63,7 +52,7 @@ def trunc_renorm(x: np.ndarray, dim: int) -> np.ndarray:
 
 
 def resolve_gguf_path(spec: str) -> Path:
-    """Resolve a GGUF file path across explicit paths, MEMKERNEL_MODEL_DIR, ~/.cache/memkernel/models, and data/models."""
+    """Resolve a GGUF file path across explicit paths, MEMKERNEL_MODEL_DIR, OS cache dirs, and data/models."""
     p = Path(spec).expanduser()
     if p.is_file():
         return p.resolve()
@@ -71,6 +60,9 @@ def resolve_gguf_path(spec: str) -> Path:
     env_dir = os.environ.get("MEMKERNEL_MODEL_DIR", "").strip()
     if env_dir:
         candidates.append(Path(env_dir).expanduser() / spec)
+    local_app_data = os.environ.get("LOCALAPPDATA", "").strip()
+    if local_app_data:
+        candidates.append(Path(local_app_data) / "memkernel" / "models" / spec)
     candidates.append(Path.home() / ".cache" / "memkernel" / "models" / spec)
     candidates.append(Path(__file__).resolve().parent.parent / "data" / "models" / spec)
     candidates.append(Path.cwd() / "data" / "models" / spec)
