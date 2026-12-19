@@ -223,6 +223,7 @@ python scripts/bench_inference.py
 ## Benchmarks & Documentation
 
 - [`docs/v05_ring0_math.md`](docs/v05_ring0_math.md) — v0.5 Ring-0 mathematical architecture & official LoCoMo Full-10 / LongMemEval-S pilot100 & Full-500 report
+- [`docs/industry_comparison.md`](docs/industry_comparison.md) — Industry comparison on LoCoMo & LongMemEval-S under strict 128 KB fixed-byte constraints vs. unbounded memory systems (Mem0, Zep, EverMemOS, etc.)
 - [`docs/c_api.md`](docs/c_api.md) — Pure-C11 ABI reference, host model provider modes, and Windows/Linux build & link guide
 - [`benchmarks/README.md`](benchmarks/README.md) — Fair evaluation harnesses for LongMemEval-S, LoCoMo, and SWE-Bench-CL
 
