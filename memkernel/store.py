@@ -206,7 +206,18 @@ def _to_native_config(cfg: StoreConfig) -> _N.StoreConfig:
     c.use_reranker = bool(cfg.use_reranker)
     c.use_tier_eviction = bool(cfg.use_tier_eviction)
     c.tau_rel = float(cfg.tau_rel)
+    c.tau_gate = float(cfg.tau_gate)
     c.read_token_budget = int(cfg.read_token_budget)
+    c.logdet_tau = float(cfg.logdet_tau)
+    c.logdet_gamma = float(cfg.logdet_gamma)
+    c.logdet_beta = float(cfg.logdet_beta)
+    c.lex_weight = float(cfg.lex_weight)
+    c.ent_weight = float(cfg.ent_weight)
+    c.bridge_alpha = float(cfg.bridge_alpha)
+    c.facloc_lam_e = float(cfg.facloc_lam_e)
+    c.facloc_lam_t = float(cfg.facloc_lam_t)
+    c.evict_alpha = float(cfg.evict_alpha)
+    c.evict_beta = float(cfg.evict_beta)
     c.verify_every_op = bool(cfg.verify_every_op)
     return c
 
@@ -450,6 +461,9 @@ class MemKernelStore:
 
     def gc_orphan_entities(self) -> int:
         return int(self._native.gc_orphan_entities())
+
+    def shadow_price(self) -> float:
+        return float(self._native.shadow_price())
 
     def _eviction_key(self, iid: int) -> tuple[int, float, int]:
         band, ret, cr = self._native.eviction_key(int(iid))
