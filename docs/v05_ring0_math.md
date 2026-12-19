@@ -56,6 +56,19 @@ Output: `runs/longmemeval_pilot100_v05.json` (`live=6,468`, `cache_hits=1,284`, 
 - **LongMemEval-S `pilot100`**: Ties **`Full-Context` (`73.00%`)** at **-98.55% prompt tokens** (`1,567` vs `108,106`), outperforming `Full-Context` on **4 of 6 categories** (`knowledge-update` +8.3 pp, `single-session-user` +9.1 pp, `single-session-preference` +16.7 pp, `temporal-reasoning` +4.2 pp) while achieving the highest `temporal-reasoning` score across all MemKernel versions (`66.7%`).
 - **Hard 25-Question Stress Subset (`smoke25`)**: Improved from `60.0%` (`v04b`) / `56.0%` (`v01`) / `52.0%` (`v03`) to **`72.0%` (18/25)**, tying `Full-Context` (`18/25`).
 
+### 2.2b LongMemEval-S Full 500 (All 500 Questions, Strict 128 KB)
+Output: `runs/longmemeval_s_full500_v05.json` (`n=500`, 100 reused `pilot100` checkpoints + 400 new runs: `live=30,908`, `cost=$0.000000`, `allowance=$24.5115`, `mean_recalled=4.32`, strict fixed store size `131,023 B` on all 500/500 questions, mean pressure `88.43%`, mean evictions `19.4`, local GPU rerank `180.1 ms/query` for 24 pairs).
+
+| Arm / Version | **Overall (500)** | **Macro (6 Types)** | **Macro (5 Abilities)** | **Non-Abs (470)** | **Abstention (30)** | `knowledge-update` (78) | `multi-session` (133) | `single-session-assistant` (56) | `single-session-preference` (30) | `single-session-user` (70) | `temporal-reasoning` (133) | Mean Prompt Tok |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `NoMem` | 8.60% | 8.92% | 21.76% | 2.77% | 100.00% | 7.69% | 9.02% | 19.64% | 3.33% | 8.57% | 5.26% | 348.1 |
+| **`MemKernel v05` (Ring-0, 128 KB)** | **67.80%** | **68.03%** | **71.56%** | **66.60%** | **86.67%** | **80.77%** | **54.89%** | **46.43%** | **63.33%** | **92.86%** | **69.92%** | **1,568.4** |
+
+- **Highlights across all 500 questions (128 KB fixed store)**:
+  - `single-session-user`: **`92.86%`** (`65/70`), `abstention`: **`86.67%`** (`26/30`), `knowledge-update`: **`80.77%`** (`63/78`), `temporal-reasoning`: **`69.92%`** (`93/133`, up `+3.2 pp` over `pilot100` `66.7%`).
+  - Remaining headroom is concentrated in `single-session-assistant` (`46.43%`, 56 Qs — assistant-generated lists/details under 128 KB compression) and `multi-session` (`54.89%`, 133 Qs — cross-session aggregation under mean 19.4 evictions).
+  - Note on `pilot100` (`73.00%`) vs Full 500 (`67.80%`): `pilot100` over-weights `_abs` (`20%` vs `6%` in Full 500), whereas Full 500 gives `53.2%` weight to the two hardest classes (`multi-session` 133 + `temporal-reasoning` 133).
+
 ### 2.3 Offline 0-LLM Retrieval Validation (Frozen `stage0_golden_v04b` 10-Dialogue Snapshots)
 - Conditional `Recall@24` (Cat 1–4 items present in store, `N=1,112`): **`77.61% → 83.09% (+5.48 pp)`** (Cat 1 Multi-Hop: **`66.0% → 74.1% (+8.1 pp)`**).
 
