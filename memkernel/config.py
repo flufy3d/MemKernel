@@ -119,7 +119,7 @@ class LLMConfig:
     reasoning_effort: Optional[str] = None  # e.g. "none" for reasoning models supporting effort=none
     json_schema_mode: str = "strict"        # strict | json_object | prompt
     extra_headers: dict[str, str] = field(default_factory=dict)
-    user_agent: str = "memkernel/0.1"
+    user_agent: str = "memkernel/1.0"
     timeout_s: float = 90.0
     max_retries: int = 4
     min_interval_s: float = 0.02

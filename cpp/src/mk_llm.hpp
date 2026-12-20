@@ -28,7 +28,7 @@ struct LLMConfig {
     std::optional<std::string> reasoning_effort;
     std::string json_schema_mode = "strict";  // strict | json_object | prompt
     std::map<std::string, std::string> extra_headers;
-    std::string user_agent = "memkernel/0.1";
+    std::string user_agent = "memkernel/1.0";
     double timeout_s = 90.0;
     int32_t max_retries = 4;
     double min_interval_s = 0.02;

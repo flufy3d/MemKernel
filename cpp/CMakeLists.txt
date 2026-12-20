@@ -142,7 +142,7 @@ if(MSVC)
 else()
     target_compile_options(memkernel PRIVATE -Wall -Wextra -Wno-unused-parameter)
     set_target_properties(memkernel PROPERTIES
-        BUILD_RPATH "${LLAMA_BIN_DIR}"
+        BUILD_RPATH "$ORIGIN:${LLAMA_BIN_DIR}"
         INSTALL_RPATH "$ORIGIN:${LLAMA_BIN_DIR}"
     )
 endif()

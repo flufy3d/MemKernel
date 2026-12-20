@@ -5,7 +5,7 @@ import os
 import sys
 from pathlib import Path
 
-__version__ = "0.5.0"
+__version__ = "1.0.0"
 
 _DLL_DIR_HANDLES: list[object] = []
 

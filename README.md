@@ -125,7 +125,28 @@ Inspect exact 5-zone allocations for any capacity tier with `memkernel layout`:
 
 ---
 
-## Quickstart (Native Windows + Linux Dual-Platform)
+## Quickstart (Prebuilt `v1.0.0` Releases or Source Build)
+
+### 0. Fast Deploy from GitHub Releases (`v1.0.0` — Zero Compiler Required)
+
+Prebuilt binaries for **Windows x64** and **Linux x86_64** (both zero-CUDA universal **CPU AVX2** and **CUDA 13.0**) are attached to the [`v1.0.0` Release](https://github.com/flufy3d/MemKernel/releases/tag/v1.0.0):
+
+```bash
+# Python 3.12 self-contained CPU AVX2 wheels (zero CUDA / zero Visual Studio / zero LD_LIBRARY_PATH)
+# Windows x64:
+pip install https://github.com/flufy3d/MemKernel/releases/download/v1.0.0/memkernel-1.0.0-cp312-cp312-win_amd64.whl
+
+# Linux x86_64 (glibc 2.39+ / Ubuntu 24.04+):
+pip install https://github.com/flufy3d/MemKernel/releases/download/v1.0.0/memkernel-1.0.0-cp312-cp312-linux_x86_64.whl
+
+# Verify install immediately (pure-CPU self-test & elegance audit):
+memkernel layout --kb 32 128 512 1024
+memkernel audit
+```
+
+For **RTX GPU acceleration (CUDA 13.0, SM 86/120)** or **C/C++/Rust embedding**, download the matching SDK archive (`memkernel-1.0.0-{win-x64,linux-x86_64}-{cpu,cuda13-sm86_120-py312}.{zip,tar.gz}`) from the release page, or build from source below for other Python versions / CUDA architectures.
+
+---
 
 Windows and Linux share the exact same checkout with isolated build trees (`build/win` vs `build/linux`, `llama.cpp/build-memkernel-win` vs `llama.cpp/build-memkernel`) and coexisting Python extensions (`_native*.pyd` and `_native*.so`).
 

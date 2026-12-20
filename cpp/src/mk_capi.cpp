@@ -706,7 +706,7 @@ mk_llm_config_t mk_llm_config_default(void) {
     c.api_key_env = "OPENAI_API_KEY";
     c.reasoning_effort = nullptr;
     c.json_schema_mode = "strict";
-    c.user_agent = "memkernel/0.1";
+    c.user_agent = "memkernel/1.0";
     c.cache_dir = ".memkernel_cache/llm";
     c.audit_path = ".memkernel_cache/llm_audit.jsonl";
     c.default_session_id = "memkernel-default";

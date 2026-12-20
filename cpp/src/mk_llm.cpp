@@ -539,7 +539,7 @@ json LLMClient::http_json(const std::string & url, const json * payload, const s
 
 #ifdef _WIN32
     const ParsedWinUrl parsed = parse_winhttp_url(url);
-    const std::wstring ua_w = utf8_to_wide(cfg_.user_agent.empty() ? "memkernel/0.5" : cfg_.user_agent);
+    const std::wstring ua_w = utf8_to_wide(cfg_.user_agent.empty() ? "memkernel/1.0" : cfg_.user_agent);
     const std::wstring hdrs_w = build_winhttp_headers(hdr_lines);
     const int timeout_ms = static_cast<int>(std::max(1000.0, cfg_.timeout_s * 1000.0));
     const int connect_ms = std::min(15000, timeout_ms);
@@ -746,7 +746,7 @@ LLMResponse LLMClient::http_stream(
 
 #ifdef _WIN32
     const ParsedWinUrl parsed = parse_winhttp_url(url);
-    const std::wstring ua_w = utf8_to_wide(cfg_.user_agent.empty() ? "memkernel/0.5" : cfg_.user_agent);
+    const std::wstring ua_w = utf8_to_wide(cfg_.user_agent.empty() ? "memkernel/1.0" : cfg_.user_agent);
     const std::wstring hdrs_w = build_winhttp_headers(hdr_lines);
     const int timeout_ms = static_cast<int>(std::max(1000.0, cfg_.timeout_s * 1000.0));
     const int connect_ms = std::min(15000, timeout_ms);
