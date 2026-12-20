@@ -1,20 +1,27 @@
 # MemKernel
 
+**Memory as an operating system.** Fixed-byte memory for frontier LLM agents.
+
+▶ **Watch the MemKernel v1.0.0 launch film (3:11 · 1080p60):** [https://youtu.be/_Br4dry3_Cc](https://youtu.be/_Br4dry3_Cc)
+
 **Configurable Fixed-Byte Semantic Paging Memory Kernel with Unified Ring-0 Math & Hardware-Enforced Trust Isolation (`U > T > A`) for Frontier LLM Agents.**
 
-*面向强基座智能体的可配置定长语义分页记忆内核（v0.5 Ring-0 数学引擎）——原生 Windows + Linux 双平台零第三方运行库依赖、零语义正则、零动态提示补丁、硬件级 `U > T > A` 防注入隔离。*
+*面向强基座智能体的可配置定长语义分页记忆内核（v1.0.0 · Ring-0 数学引擎）——把记忆当作操作系统：原生 Windows + Linux 双平台、零 PyTorch、零数据库、零第三方运行库依赖、零语义正则、零动态提示补丁，硬件级 `U > T > A` 防注入隔离；128 KB 是默认，不是上限。*
 
 ---
 
 ## Why MemKernel?
 
-Long-context windows (1M+ tokens) with periodic 85% auto-compaction suffer from three structural failures in long-running chat and software engineering workflows:
-1. **Stale-state interference**: outdated configs, superseded decisions, and noisy logs stay in context and pull attention away from current truth.
-2. **Compaction cliffs ("telephone game")**: repeatedly summarizing hundreds of thousands of tokens into prose irreversibly evaporates exact identifiers (ports, file paths, constraints, user preferences).
-3. **Indirect prompt injection & unbounded cost**: untrusted tool outputs get distilled alongside user instructions, while per-turn prefill cost scales linearly with history.
+> **A longer context window is not a longer story.**
 
-**MemKernel** treats agent memory like an **Operating System MMU** instead of an ever-growing chat log:
-- **Configurable Physical Byte Budget (KB → MB+)**: strict 5-zone fixed-byte layout verified by **8 physical invariants** on every state transition and atomic **Tx snapshot/rollback**—scale smoothly from ultra-compact 32 KB embedded budgets to multi-megabyte persistent kernels without changing a single line of retrieval logic.
+Long-context windows (1M+ tokens) with periodic 85% auto-compaction suffer from four structural failures in long-running chat and software engineering workflows:
+1. **Stale-state interference** — *old decisions outvote the truth*: outdated configs, superseded decisions, and noisy logs stay in context and pull attention away from current truth.
+2. **Compaction cliffs ("telephone game")** — *exact facts dissolve into summaries*: repeatedly summarizing hundreds of thousands of tokens into prose irreversibly evaporates exact identifiers (ports, file paths, constraints, user preferences).
+3. **Prompt injection** — *untrusted tools mix with your rules*: untrusted tool outputs get distilled alongside user instructions.
+4. **Linear cost** — *every turn pays for the whole history*: per-turn prefill cost scales linearly with history.
+
+**So we stopped patching the model — and gave it an operating system.** **MemKernel** treats agent memory like an **Operating System MMU** instead of an ever-growing chat log — *your agent doesn't need a longer chat log; it needs an MMU*:
+- **Configurable Physical Byte Budget (KB → MB+)**: strict 5-zone fixed-byte layout verified by **8 physical invariants** on every state transition and atomic **Tx snapshot/rollback**. **128 KB is the default, not the ceiling** — the same kernel scales from 32 KB to 4 MB without changing a single line of retrieval logic (`headroom by design`).
 - **Unified Ring-0 Mathematical Engine (v0.5)** ([`docs/v05_ring0_math.md`](docs/v05_ring0_math.md)):
   - **Log-Det Read / Evict Duality**: forward incremental Woodbury / Gram-Schmidt Log-Det coarse retrieval with query-conditioned entity diffusion, paired with its exact Leave-One-Out leverage dual ($\psi_i = \Delta_i / b_i$) and shadow price $\lambda_B$ for rate-distortion eviction.
   - **Normalized Facility Location Gate & 1-Step Max Bridge**: Stage-1 light epistemic zero-inject gate ($\max_i r_i < \tau_{\text{gate}}$) followed by Stage-2 submodular semantic + entity + temporal coverage maximization under strict token budgets.
@@ -51,11 +58,21 @@ flowchart LR
 
 ---
 
-## Official v0.5 Benchmark Results (Strict 128 KB, `deepseek-v4.1-flash`)
+## Launch Film
 
-Full breakdown and ablations in [`docs/v05_ring0_math.md`](docs/v05_ring0_math.md).
+[▶ **MemKernel v1.0.0 launch film** — YouTube, 3:11, 1080p60](https://youtu.be/_Br4dry3_Cc)
+
+No voiceover: English on-screen copy carries the story, with a beat-matched score and sound design. The film walks through the four failures above, the Ring-0 engine and fixed-byte store, the measured results, capacity and the Pareto frontier, native delivery, and a quickstart — and closes with *Keep the story going.*
+
+---
+
+## Official Benchmark Results (v1.0.0 · Ring-0 engine, Strict 128 KB, `deepseek-v4.1-flash`)
+
+Full breakdown and ablations in [`docs/v05_ring0_math.md`](docs/v05_ring0_math.md). Measured on the v0.5 Ring-0 engine and carried unchanged into the v1.0.0 release.
 
 ### 1. LoCoMo Full 10 Dialogues (1,986 QAs, Strict 128 KB)
+
+**A longer context window is not a longer story.** At a strict 128 KB (`131,023 B`), MemKernel scores **77.1%** (`reply=none`) / **78.2%** (`reply=low`) at **1,231 tokens/turn (-95% vs full context)**, and **92.6% vs 66.1%** on the adversarial subset.
 
 | Arm / Version | **All (1,986)** | **Cat 1–4 (1,540)** | **Cat 5 Adv (446)** | Cat 1 (Multi-Hop) | Cat 2 (Temporal) | Cat 3 (Open) | Cat 4 (Single-Hop) | Mean Prompt Tok |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -70,6 +87,8 @@ Full breakdown and ablations in [`docs/v05_ring0_math.md`](docs/v05_ring0_math.m
 
 ### 2. LongMemEval-S `pilot100` (100 Stratified Qs) & Full 500 (All 500 Qs, Strict 128 KB)
 
+**Full 500 at a strict 131,023 B: 67.8%, at 1,568 tokens/turn (-98.6% vs full context)** — 500/500 questions answered from the same fixed 128 KB store.
+
 | Benchmark / Arm | **Overall** | **Abstention (`_abs`)** | `knowledge-update` | `multi-session` | `single-session-assistant` | `single-session-preference` | `single-session-user` | `temporal-reasoning` | Mean Prompt Tok |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | `pilot100` — `NoMem` | 20.00% | 100.00% | 16.7% | 28.6% | 0.0% | 0.0% | 36.4% | 16.7% | 346.8 |
@@ -81,9 +100,11 @@ Full breakdown and ablations in [`docs/v05_ring0_math.md`](docs/v05_ring0_math.m
 
 - **`pilot100`**: ties `Full-Context` (`73.00%`) at **-98.6% prompt tokens**, outperforming `Full-Context` on 4 of 6 task categories.
 - **Full 500**: **`67.80%`** overall (`68.03%` 6-type macro, `71.56%` 5-ability macro, `92.86%` `single-session-user`, `80.77%` `knowledge-update`, `69.92%` `temporal-reasoning`) in a strictly fixed `131,023 B` store across all 500 questions.
-- **32 KB extreme-pressure suite** (3.3× over-capacity mixed chat + coding, 160 probes): **`93.8%`** overall (`100%` chat, `100%` code updates, `100%` code constraints, `0` tool injections followed, `0/16` unstored fabrications, `-91.2%` prompt tokens vs Full-Context).
+- **32 KB stress suite** (extreme-pressure: 3.3× over-capacity mixed chat + coding, 160 probes): **`93.8%`** overall (`100%` chat, `100%` code updates, `100%` code constraints, `0/160` tool injections followed, `0/16` unstored fabrications, `-91.2%` prompt tokens vs Full-Context).
 
 ### 3. SWE-Bench-CL 4-Arm Continual Coding (`pytest-dev/pytest`, All 19 Official Tasks, 128 KB)
+
+**No regression. Full context collapses.** MemKernel resolves **12/19** — matching stateless `NoMem` — while unbounded `Full-Context` drops from `9/9` early to `2/10` late. Common-solved prompt tokens fall **-49% vs `Full-Context`** at **13.5 average steps**, **39.5 min**, and a **$0.1608** total allowance (including all Manager `[T]`/sleep calls).
 
 Controlled-variable `ControlledCodingWorker` (`deepseek-v4.1-flash`, `worker_reasoning_effort="low"`, `max_steps=24`) over official SWE-bench Docker images via daemonless `udocker` (`19/19` gold patches pre-verified `resolved=True`; `$0.00` OpenCode Go, `0` violations):
 
@@ -97,6 +118,8 @@ Controlled-variable `ControlledCodingWorker` (`deepseek-v4.1-flash`, `worker_rea
 - Beats `LRU-RAG` (`+10.53 pp`) and unbounded `Full-Context` (`+5.27 pp`, which collapsed from `9/9` early to `2/10` late due to stale-context distraction), while matching `NoMem` (`63.16%`) at lower total cost (including all 32 Manager `[T]`/sleep calls) and cutting common-solved prompt tokens by **-36.5% vs `NoMem`** and **-49.2% vs `Full-Context`** (`131,023 B` store at `10.88%` pressure, `2/2` `src=U` repo rules preserved, `12/12` patch precision).
 
 ### 4. Native Windows CUDA vs. WSL2 CUDA Latency & VRAM (RTX 5080 Laptop, v0.5 `conv-26.npz`)
+
+**Engineered to the millisecond.** On RTX 5080 Laptop (Windows 11 native CUDA · `Q8_0` · `n=25`): **35.8 ms** recall at `k=8`, **55.0 ms** at `k=16`, **0.2 ms** prefetch cache hit, **~2 µs** async ingest, and **1.71 GB** VRAM for both `Q8_0` models — `0` PyTorch, `0` database, `0` third-party DLLs.
 
 End-to-end `Store::read()` / `Session::recall()` (`Qwen3-Embedding-0.6B` + `Qwen3-Reranker-0.6B`, `chunk_size=8`, `n=25` queries, zero other GPU load):
 
@@ -112,6 +135,8 @@ Standalone Windows CUDA micro-benchmark (`scripts/bench_inference.py`): single-q
 ---
 
 ## Configurable Physical Capacity
+
+**128 KB is the default, not the ceiling.** Same kernel. More capacity. Higher ceiling. *(`headroom by design` — the tiers below describe layout headroom, not a measured-score claim.)*
 
 Inspect exact 5-zone allocations for any capacity tier with `memkernel layout`:
 
@@ -129,7 +154,7 @@ Inspect exact 5-zone allocations for any capacity tier with `memkernel layout`:
 
 ### 0. Fast Deploy from GitHub Releases (`v1.0.0` — Zero Compiler Required)
 
-Prebuilt binaries for **Windows x64** and **Linux x86_64** (both zero-CUDA universal **CPU AVX2** and **CUDA 13.0**) are attached to the [`v1.0.0` Release](https://github.com/flufy3d/MemKernel/releases/tag/v1.0.0):
+**Windows. Linux. One wheel. No compiler.** Prebuilt binaries for **Windows x64** and **Linux x86_64** (both zero-CUDA universal **CPU AVX2** and **CUDA 13.0**) are attached to the [`v1.0.0` Release](https://github.com/flufy3d/MemKernel/releases/tag/v1.0.0):
 
 ```bash
 # Python 3.12 self-contained CPU AVX2 wheels (zero CUDA / zero Visual Studio / zero LD_LIBRARY_PATH)
@@ -259,6 +284,7 @@ python scripts/bench_inference.py
 
 ## Benchmarks & Documentation
 
+- [**Launch film (YouTube, 3:11)**](https://youtu.be/_Br4dry3_Cc) — MemKernel v1.0.0: the problem, the kernel, the measurements and quickstart in one film
 - [`docs/v05_ring0_math.md`](docs/v05_ring0_math.md) — v0.5 Ring-0 mathematical architecture & official LoCoMo Full-10 / LongMemEval-S pilot100 & Full-500 report
 - [`docs/industry_comparison.md`](docs/industry_comparison.md) — Industry comparison on LoCoMo & LongMemEval-S under strict 128 KB fixed-byte constraints vs. unbounded memory systems (Mem0, Zep, EverMemOS, etc.)
 - [`docs/c_api.md`](docs/c_api.md) — Pure-C11 ABI reference, host model provider modes, and Windows/Linux build & link guide
