@@ -2,7 +2,7 @@
 
 **Memory as an operating system.** Fixed-byte memory for frontier LLM agents.
 
-▶ **Watch the MemKernel v1.0.0 launch film (3:11 · 1080p60):** [https://youtu.be/_Br4dry3_Cc](https://youtu.be/_Br4dry3_Cc)
+▶ **Watch the MemKernel v1.0.0 launch film (3:11 · 1080p60):** [https://youtu.be/4ENut2K-vUY](https://youtu.be/4ENut2K-vUY)
 
 **Configurable Fixed-Byte Semantic Paging Memory Kernel with Unified Ring-0 Math & Hardware-Enforced Trust Isolation (`U > T > A`) for Frontier LLM Agents.**
 
@@ -60,7 +60,7 @@ flowchart LR
 
 ## Launch Film
 
-[▶ **MemKernel v1.0.0 launch film** — YouTube, 3:11, 1080p60](https://youtu.be/_Br4dry3_Cc)
+[▶ **MemKernel v1.0.0 launch film** — YouTube, 3:11, 1080p60](https://youtu.be/4ENut2K-vUY)
 
 No voiceover: English on-screen copy carries the story, with a beat-matched score and sound design. The film walks through the four failures above, the Ring-0 engine and fixed-byte store, the measured results, capacity and the Pareto frontier, native delivery, and a quickstart — and closes with *Keep the story going.*
 
@@ -284,7 +284,7 @@ python scripts/bench_inference.py
 
 ## Benchmarks & Documentation
 
-- [**Launch film (YouTube, 3:11)**](https://youtu.be/_Br4dry3_Cc) — MemKernel v1.0.0: the problem, the kernel, the measurements and quickstart in one film
+- [**Launch film (YouTube, 3:11)**](https://youtu.be/4ENut2K-vUY) — MemKernel v1.0.0: the problem, the kernel, the measurements and quickstart in one film
 - [`docs/v05_ring0_math.md`](docs/v05_ring0_math.md) — v0.5 Ring-0 mathematical architecture & official LoCoMo Full-10 / LongMemEval-S pilot100 & Full-500 report
 - [`docs/industry_comparison.md`](docs/industry_comparison.md) — Industry comparison on LoCoMo & LongMemEval-S under strict 128 KB fixed-byte constraints vs. unbounded memory systems (Mem0, Zep, EverMemOS, etc.)
 - [`docs/c_api.md`](docs/c_api.md) — Pure-C11 ABI reference, host model provider modes, and Windows/Linux build & link guide
