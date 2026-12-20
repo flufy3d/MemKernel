@@ -223,7 +223,9 @@ def evaluate_locomo_dialogue(
             "judge_reason": judge_reason,
             "prompt_tokens": resp.prompt_tokens,
             "completion_tokens": resp.completion_tokens,
+            "reasoning_tokens": int(getattr(resp, "reasoning_tokens", 0) or 0),
             "cached_tokens": resp.cached_tokens,
+            "finish_reason": str(getattr(resp, "finish_reason", "stop") or "stop"),
             "judge_prompt_tokens": judge_ptok,
             "judge_completion_tokens": judge_ctok,
             "latency_ms": round(resp.latency_ms, 1),
@@ -260,6 +262,9 @@ def evaluate_locomo_dialogue(
             # Phase B: concurrent read-only HTTP probe + judge calls (0 GPU / 0 store mutation)
             def _http_task(item):
                 qi_, qa_, recs_, msgs_ = item
+                extra_kw: dict[str, Any] = {}
+                if sess.cfg.reply_reasoning_effort is not None:
+                    extra_kw["reasoning_effort"] = sess.cfg.reply_reasoning_effort
                 resp_ = llm.chat(
                     msgs_,
                     model=sess.cfg.model,
@@ -267,6 +272,7 @@ def evaluate_locomo_dialogue(
                     temperature=float(sess.cfg.reply_temperature),
                     session_id=sess.session_id,
                     tag=f"locomo_{arm}",
+                    **extra_kw,
                 )
                 return _grade_and_build(qi_, qa_, recs_, resp_)
 
@@ -297,6 +303,8 @@ def summarize_locomo_rows(
     arm: str,
     capacity_kb: int,
     model: str,
+    reply_reasoning_effort: Optional[str] = None,
+    reply_max_tokens: Optional[int] = None,
     llm_stats: Optional[dict[str, Any]] = None,
     retrieval_stats: Optional[dict[str, Any]] = None,
     quota_history: Optional[list[dict[str, Any]]] = None,
@@ -335,6 +343,8 @@ def summarize_locomo_rows(
         "arm": arm,
         "capacity_kb": capacity_kb,
         "model": model,
+        "reply_reasoning_effort": reply_reasoning_effort,
+        "reply_max_tokens": reply_max_tokens,
         "n_questions": len(rows),
         "n_cat1_4": len(cat14_rows),
         "n_cat5_adversarial": len(cat5_rows),
@@ -350,7 +360,9 @@ def summarize_locomo_rows(
         "by_category_bleu1": {k: round(sum(v) / len(v), 4) for k, v in sorted(by_cat_b1.items())},
         "mean_prompt_tokens": round(sum(int(r.get("prompt_tokens", 0)) for r in rows) / n, 1),
         "mean_completion_tokens": round(sum(int(r.get("completion_tokens", 0)) for r in rows) / n, 1),
+        "mean_reasoning_tokens": round(sum(int(r.get("reasoning_tokens", 0)) for r in rows) / n, 1),
         "mean_cached_tokens": round(sum(int(r.get("cached_tokens", 0)) for r in rows) / n, 1),
+        "n_truncated": sum(1 for r in rows if r.get("finish_reason") == "length"),
         "probe_latency_ms": C.summarize([float(r.get("latency_ms", 0.0)) for r in rows], nd=1),
         "mean_recalled": round(sum(int(r.get("n_recalled", 0)) for r in rows) / n, 2),
         "dialogue_ingest": dialogue_ingest,
@@ -426,6 +438,8 @@ def run_locomo(
         arm=arm,
         capacity_kb=cfg.store.capacity_kb,
         model=cfg.llm.model,
+        reply_reasoning_effort=cfg.session.reply_reasoning_effort,
+        reply_max_tokens=cfg.session.reply_max_tokens,
         llm_stats=llm.stats(),
         retrieval_stats=ret_stats,
         quota_history=qguard.history,
@@ -445,6 +459,17 @@ def main() -> None:
     ap.add_argument("--rolling-pause-pct", type=float, default=80.0)
     ap.add_argument("--quota-check-every", type=int, default=50)
     ap.add_argument("--http-workers", type=int, default=8, help="Concurrent read-only HTTP probe+judge threads (GPU stays strictly serial)")
+    ap.add_argument(
+        "--reply-reasoning-effort",
+        default=None,
+        help="Optional reasoning_effort override for final reply/probe calls ONLY (e.g. low, medium); leaves write/judge untouched.",
+    )
+    ap.add_argument(
+        "--reply-max-tokens",
+        type=int,
+        default=None,
+        help="Optional reply_max_tokens override (recommended >= 2048 when --reply-reasoning-effort is enabled).",
+    )
     ap.add_argument("--no-quota-guard", action="store_true")
     ap.add_argument("--out", default="runs/locomo.json")
     args = ap.parse_args()
@@ -453,6 +478,20 @@ def main() -> None:
     cfg = MemKernelConfig.from_file(args.config) if args.config else MemKernelConfig.from_preset(args.capacity_kb or 128)
     cfg.apply_env_overrides()
     override_capacity_kb(cfg, args.capacity_kb)
+    if args.reply_reasoning_effort is not None:
+        cfg.session.reply_reasoning_effort = args.reply_reasoning_effort
+    if args.reply_max_tokens is not None:
+        cfg.session.reply_max_tokens = int(args.reply_max_tokens)
+    if (
+        cfg.session.reply_reasoning_effort
+        and cfg.session.reply_reasoning_effort.lower() != "none"
+        and cfg.session.reply_max_tokens < 1024
+    ):
+        C.log(
+            f"[WARN] reply_reasoning_effort={cfg.session.reply_reasoning_effort!r} with "
+            f"reply_max_tokens={cfg.session.reply_max_tokens} may truncate via finish_reason='length'; "
+            f"consider passing --reply-max-tokens 2048."
+        )
     if args.arm == "full_context":
         cfg.llm.timeout_s = max(float(cfg.llm.timeout_s), 180.0)
 

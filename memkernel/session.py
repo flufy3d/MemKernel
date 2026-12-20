@@ -45,6 +45,7 @@ class ChatTurnResult:
     cost: float = 0.0
     allowance_usd: float = 0.0
     auto_sleep_report: Optional[dict] = None
+    finish_reason: str = "stop"
 
 
 @dataclass
@@ -200,6 +201,8 @@ class MemKernelSession:
             nsc.read_token_budget = int(self.cfg.read_token_budget or sc.read_token_budget)
             nsc.reply_max_tokens = int(self.cfg.reply_max_tokens)
             nsc.reply_temperature = float(self.cfg.reply_temperature)
+            if self.cfg.reply_reasoning_effort is not None:
+                nsc.reply_reasoning_effort = str(self.cfg.reply_reasoning_effort)
             nsc.full_context_max_tool_chars = int(self.cfg.full_context_max_tool_chars)
             nsc.auto_sleep_enabled = bool(self.cfg.auto_sleep_enabled)
             nsc.auto_sleep_min_turns = int(self.cfg.auto_sleep_min_turns)
@@ -435,7 +438,21 @@ class MemKernelSession:
         max_recalled: int = 8,
         token_budget: Optional[int] = None,
     ) -> SubagentBrief:
-        recs, trace = self._retrieve(task, record_hits=True, max_items=max_recalled, token_budget=token_budget)
+        if self.cfg.arm == "full_context":
+            recs = [
+                {
+                    "item_id": idx,
+                    "day": int(t.day),
+                    "created": idx,
+                    "src": "T",
+                    "text": f"[Task] {t.user}\n{t.tool}" if t.tool else str(t.user),
+                    "is_history": False,
+                }
+                for idx, t in enumerate(self.all_turns, start=1)
+            ]
+            trace: dict[str, Any] = {"arm": "full_context", "n_history": len(recs)}
+        else:
+            recs, trace = self._retrieve(task, record_hits=True, max_items=max_recalled, token_budget=token_budget)
         sys_parts = []
         if self.cfg.caller_system.strip():
             sys_parts.append(self.cfg.caller_system.strip())
@@ -463,6 +480,11 @@ class MemKernelSession:
         if self.cfg.arm == "lru_rag" and self.lru is not None:
             self.lru.add(f"[Task] {task}\n{report}", day=self.cur_day)
             return {"fact_ids": [1], "chunk_ids": [], "fabricated_rejected": 0}
+        if self.cfg.arm == "full_context":
+            d = self.cur_day if day is None else int(day)
+            self._cur_day = max(self._cur_day, d)
+            self.all_turns.append(O.Turn(user=str(task), tool=str(report), day=d))
+            return {"fact_ids": [len(self.all_turns)], "chunk_ids": [], "fabricated_rejected": 0}
         return {"fact_ids": [], "chunk_ids": [], "fabricated_rejected": 0}
 
     # ---------------------------------------------------------------- Real-time voice / GPU scheduling API (Stage 4)
@@ -590,6 +612,7 @@ class MemKernelSession:
         model: Optional[str] = None,
         temperature: Optional[float] = None,
         max_tokens: Optional[int] = None,
+        reasoning_effort: Optional[str] = None,
         record_hits: bool = True,
         tag: str = "chat",
     ) -> Iterator[str]:
@@ -598,6 +621,8 @@ class MemKernelSession:
             self.end_day(int(day))
         recs, _ = self._retrieve(user, record_hits=record_hits)
         msgs = self._build_messages(user, tool=tool, recalled_hits=recs, include_window=True)
+        eff = reasoning_effort if reasoning_effort is not None else self.cfg.reply_reasoning_effort
+        eff_kw: dict[str, Any] = {"reasoning_effort": eff} if eff is not None else {}
         q: queue.Queue[Optional[str]] = queue.Queue()
         err: list[BaseException] = []
         reply_holder: list[str] = []
@@ -613,6 +638,7 @@ class MemKernelSession:
                         temperature=float(self.cfg.reply_temperature if temperature is None else temperature),
                         session_id=self.session_id,
                         tag=tag,
+                        **eff_kw,
                     )
                     reply_holder.append(resp.content)
                 else:
@@ -623,6 +649,7 @@ class MemKernelSession:
                         temperature=float(self.cfg.reply_temperature if temperature is None else temperature),
                         session_id=self.session_id,
                         tag=tag,
+                        **eff_kw,
                     )
                     reply_holder.append(resp.content)
                     if resp.content:
@@ -655,6 +682,7 @@ class MemKernelSession:
         model: Optional[str] = None,
         temperature: Optional[float] = None,
         max_tokens: Optional[int] = None,
+        reasoning_effort: Optional[str] = None,
         record_hits: bool = True,
         tag: str = "chat",
         on_delta: Optional[Callable[[str], None]] = None,
@@ -665,6 +693,8 @@ class MemKernelSession:
 
         recs, trace = self._retrieve(user, record_hits=record_hits)
         msgs = self._build_messages(user, tool=tool, recalled_hits=recs, include_window=True)
+        eff = reasoning_effort if reasoning_effort is not None else self.cfg.reply_reasoning_effort
+        eff_kw: dict[str, Any] = {"reasoning_effort": eff} if eff is not None else {}
         if on_delta is not None and hasattr(self.llm, "chat_stream") and tools is None:
             resp = self.llm.chat_stream(
                 msgs,
@@ -674,6 +704,7 @@ class MemKernelSession:
                 temperature=float(self.cfg.reply_temperature if temperature is None else temperature),
                 session_id=self.session_id,
                 tag=tag,
+                **eff_kw,
             )
         else:
             resp = self.llm.chat(
@@ -685,6 +716,7 @@ class MemKernelSession:
                 tool_choice=tool_choice,
                 session_id=self.session_id,
                 tag=tag,
+                **eff_kw,
             )
 
         self.ingest_turn(user, assistant=resp.content, tool=tool)
@@ -705,6 +737,7 @@ class MemKernelSession:
             cost=resp.cost,
             allowance_usd=resp.allowance_usd,
             auto_sleep_report=self.last_auto_sleep,
+            finish_reason=getattr(resp, "finish_reason", "stop"),
         )
 
     def answer_probe(
@@ -714,11 +747,14 @@ class MemKernelSession:
         model: Optional[str] = None,
         temperature: Optional[float] = None,
         max_tokens: Optional[int] = None,
+        reasoning_effort: Optional[str] = None,
         tag: str = "probe",
     ) -> ChatTurnResult:
         """Answer an evaluation probe without mutating memory or hit statistics."""
         recs, trace = self._retrieve(query, record_hits=False)
         msgs = self._build_messages(query, recalled_hits=recs, include_window=False)
+        eff = reasoning_effort if reasoning_effort is not None else self.cfg.reply_reasoning_effort
+        eff_kw: dict[str, Any] = {"reasoning_effort": eff} if eff is not None else {}
         resp = self.llm.chat(
             msgs,
             model=model or self.cfg.model,
@@ -726,6 +762,7 @@ class MemKernelSession:
             temperature=float(self.cfg.reply_temperature if temperature is None else temperature),
             session_id=self.session_id,
             tag=tag,
+            **eff_kw,
         )
         return ChatTurnResult(
             reply=resp.content,
@@ -743,6 +780,7 @@ class MemKernelSession:
             billing_source=resp.billing_source,
             cost=resp.cost,
             allowance_usd=resp.allowance_usd,
+            finish_reason=getattr(resp, "finish_reason", "stop"),
         )
 
     def save(self, path: Path | str) -> None:

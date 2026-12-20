@@ -29,6 +29,7 @@ struct SessionConfig {
     int32_t read_token_budget = 512;
     int32_t reply_max_tokens = 512;
     double reply_temperature = 0.0;
+    std::optional<std::string> reply_reasoning_effort;  // nullopt -> inherit LLMConfig::reasoning_effort
     int32_t full_context_max_tool_chars = 1800;
     bool auto_sleep_enabled = true;
     int32_t auto_sleep_min_turns = 40;
@@ -48,6 +49,7 @@ struct RecallPackage {
 struct ChatResult {
     std::string reply;
     std::string model;
+    std::string finish_reason = "stop";
     nlohmann::json tool_calls = nlohmann::json::array();
     ReadResult recall;
     int64_t prompt_tokens = 0;
@@ -151,12 +153,16 @@ public:
         std::optional<int32_t> day = std::nullopt,
         bool record_hits = true,
         const std::string & tag = "chat",
-        const LLMClient::StreamDeltaFn & on_delta = nullptr
+        const LLMClient::StreamDeltaFn & on_delta = nullptr,
+        std::optional<std::string> reasoning_effort = std::nullopt,
+        std::optional<int32_t> max_tokens = std::nullopt
     );
 
     ChatResult answer_probe(
         const std::string & query,
-        const std::string & tag = "probe"
+        const std::string & tag = "probe",
+        std::optional<std::string> reasoning_effort = std::nullopt,
+        std::optional<int32_t> max_tokens = std::nullopt
     );
 
     // Persistence (drains queue before saving to ensure clean consistent snapshot)

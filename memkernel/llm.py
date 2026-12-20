@@ -197,6 +197,7 @@ class OpenAICompatibleClient:
         max_tokens: int = 512,
         temperature: float = 0.0,
         session_id: Optional[str] = None,
+        reasoning_effort: Optional[str] = None,
         use_cache: Optional[bool] = None,
         tag: str = "",
     ) -> LLMResponse:
@@ -207,6 +208,8 @@ class OpenAICompatibleClient:
         opts.temperature = float(temperature)
         if session_id:
             opts.session_id = str(session_id)
+        if reasoning_effort is not None:
+            opts.reasoning_effort = str(reasoning_effort)
         if use_cache is not None:
             opts.use_cache = bool(use_cache)
         opts.tag = str(tag)
@@ -323,6 +326,8 @@ class MockLLMBackend:
             kw["tools"] = p["tools"]
         if "tool_choice" in p:
             kw["tool_choice"] = p["tool_choice"]
+        if "reasoning_effort" in p:
+            kw["reasoning_effort"] = p["reasoning_effort"]
 
         r = self.chat(msgs, **kw)
         nr = _N.LLMResponse()

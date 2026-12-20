@@ -665,7 +665,9 @@ ChatResult Session::chat(
     std::optional<int32_t> day,
     bool record_hits,
     const std::string & tag,
-    const LLMClient::StreamDeltaFn & on_delta
+    const LLMClient::StreamDeltaFn & on_delta,
+    std::optional<std::string> reasoning_effort,
+    std::optional<int32_t> max_tokens
 ) {
     if (day.has_value() && *day > cur_day_atomic_.load()) {
         end_day(*day);
@@ -675,9 +677,10 @@ ChatResult Session::chat(
 
     ChatRequestOptions ro;
     ro.model = cfg_.model;
-    ro.max_tokens = cfg_.reply_max_tokens;
+    ro.max_tokens = max_tokens.value_or(cfg_.reply_max_tokens);
     ro.temperature = cfg_.reply_temperature;
     ro.session_id = cfg_.session_id;
+    ro.reasoning_effort = reasoning_effort.has_value() ? reasoning_effort : cfg_.reply_reasoning_effort;
     ro.tag = tag;
 
     LLMResponse resp = on_delta ? llm_->chat_stream(msgs, on_delta, ro) : llm_->chat(msgs, ro);
@@ -688,6 +691,7 @@ ChatResult Session::chat(
     ChatResult out;
     out.reply = resp.content;
     out.model = resp.model;
+    out.finish_reason = resp.finish_reason;
     out.tool_calls = resp.tool_calls;
     out.recall = std::move(pkg.read);
     out.prompt_tokens = resp.prompt_tokens;
@@ -702,21 +706,28 @@ ChatResult Session::chat(
     return out;
 }
 
-ChatResult Session::answer_probe(const std::string & query, const std::string & tag) {
+ChatResult Session::answer_probe(
+    const std::string & query,
+    const std::string & tag,
+    std::optional<std::string> reasoning_effort,
+    std::optional<int32_t> max_tokens
+) {
     auto pkg = recall(query, false);
     json msgs = build_messages(query, "", pkg.read.hits, false);
 
     ChatRequestOptions ro;
     ro.model = cfg_.model;
-    ro.max_tokens = cfg_.reply_max_tokens;
+    ro.max_tokens = max_tokens.value_or(cfg_.reply_max_tokens);
     ro.temperature = cfg_.reply_temperature;
     ro.session_id = cfg_.session_id;
+    ro.reasoning_effort = reasoning_effort.has_value() ? reasoning_effort : cfg_.reply_reasoning_effort;
     ro.tag = tag;
 
     LLMResponse resp = llm_->chat(msgs, ro);
     ChatResult out;
     out.reply = resp.content;
     out.model = resp.model;
+    out.finish_reason = resp.finish_reason;
     out.tool_calls = resp.tool_calls;
     out.recall = std::move(pkg.read);
     out.prompt_tokens = resp.prompt_tokens;

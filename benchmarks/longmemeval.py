@@ -252,7 +252,9 @@ def evaluate_longmemeval_item(
         "judge_raw": judge_raw,
         "prompt_tokens": res.prompt_tokens,
         "completion_tokens": res.completion_tokens,
+        "reasoning_tokens": int(getattr(res, "reasoning_tokens", 0) or 0),
         "cached_tokens": res.cached_tokens,
+        "finish_reason": str(getattr(res, "finish_reason", "stop") or "stop"),
         "judge_prompt_tokens": judge_ptok,
         "judge_completion_tokens": judge_ctok,
         "latency_ms": round(res.latency_ms, 1),
@@ -272,6 +274,8 @@ def summarize_longmemeval_rows(
     arm: str,
     capacity_kb: int,
     model: str,
+    reply_reasoning_effort: Optional[str] = None,
+    reply_max_tokens: Optional[int] = None,
     llm_stats: Optional[dict[str, Any]] = None,
     retrieval_stats: Optional[dict[str, Any]] = None,
     quota_history: Optional[list[dict[str, Any]]] = None,
@@ -317,6 +321,8 @@ def summarize_longmemeval_rows(
         "arm": arm,
         "capacity_kb": capacity_kb,
         "model": model,
+        "reply_reasoning_effort": reply_reasoning_effort,
+        "reply_max_tokens": reply_max_tokens,
         "n_questions": len(rows),
         "accuracy": round(sum(1 for r in rows if r["correct"]) / n, 4),
         "macro_accuracy_by_type": round(sum(by_type_acc.values()) / max(1, len(by_type_acc)), 4),
@@ -329,7 +335,9 @@ def summarize_longmemeval_rows(
         "by_ability_counts": {k: len(v) for k, v in sorted(by_ability.items())},
         "mean_prompt_tokens": round(sum(int(r.get("prompt_tokens", 0)) for r in rows) / n, 1),
         "mean_completion_tokens": round(sum(int(r.get("completion_tokens", 0)) for r in rows) / n, 1),
+        "mean_reasoning_tokens": round(sum(int(r.get("reasoning_tokens", 0)) for r in rows) / n, 1),
         "mean_cached_tokens": round(sum(int(r.get("cached_tokens", 0)) for r in rows) / n, 1),
+        "n_truncated": sum(1 for r in rows if r.get("finish_reason") == "length"),
         "mean_ingest_prompt_tokens": round(sum(ing_ptoks) / n, 1),
         "mean_ingest_live_calls": round(sum(ing_calls) / n, 2),
         "ingest_time_s": C.summarize(ing_times, nd=2),
@@ -435,6 +443,8 @@ def run_longmemeval(
         arm=arm,
         capacity_kb=cfg.store.capacity_kb,
         model=cfg.llm.model,
+        reply_reasoning_effort=cfg.session.reply_reasoning_effort,
+        reply_max_tokens=cfg.session.reply_max_tokens,
         llm_stats=llm.stats(),
         retrieval_stats=ret_stats,
         quota_history=qguard.history,
@@ -455,6 +465,17 @@ def main() -> None:
     ap.add_argument("--rolling-pause-pct", type=float, default=80.0)
     ap.add_argument("--quota-check-every", type=int, default=None)
     ap.add_argument("--http-workers", type=int, default=None, help="Concurrent HTTP workers (GPU stays strictly serial via shared lock)")
+    ap.add_argument(
+        "--reply-reasoning-effort",
+        default=None,
+        help="Optional reasoning_effort override for final reply/probe calls ONLY (e.g. low, medium); leaves write/judge untouched.",
+    )
+    ap.add_argument(
+        "--reply-max-tokens",
+        type=int,
+        default=None,
+        help="Optional reply_max_tokens override (recommended >= 2048 when --reply-reasoning-effort is enabled).",
+    )
     ap.add_argument("--no-quota-guard", action="store_true")
     ap.add_argument("--out", default="runs/longmemeval.json")
     args = ap.parse_args()
@@ -467,6 +488,20 @@ def main() -> None:
     cfg = MemKernelConfig.from_file(args.config) if args.config else MemKernelConfig.from_preset(args.capacity_kb or 128)
     cfg.apply_env_overrides()
     override_capacity_kb(cfg, args.capacity_kb)
+    if args.reply_reasoning_effort is not None:
+        cfg.session.reply_reasoning_effort = args.reply_reasoning_effort
+    if args.reply_max_tokens is not None:
+        cfg.session.reply_max_tokens = int(args.reply_max_tokens)
+    if (
+        cfg.session.reply_reasoning_effort
+        and cfg.session.reply_reasoning_effort.lower() != "none"
+        and cfg.session.reply_max_tokens < 1024
+    ):
+        C.log(
+            f"[WARN] reply_reasoning_effort={cfg.session.reply_reasoning_effort!r} with "
+            f"reply_max_tokens={cfg.session.reply_max_tokens} may truncate via finish_reason='length'; "
+            f"consider passing --reply-max-tokens 2048."
+        )
     if args.arm == "full_context":
         cfg.llm.timeout_s = max(float(cfg.llm.timeout_s), 180.0)
 

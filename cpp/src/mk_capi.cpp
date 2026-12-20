@@ -756,6 +756,7 @@ mk_session_config_t mk_session_config_default(void) {
     c.auto_sleep_min_turns = 40;
     c.auto_sleep_pressure = 0.85;
     c.auto_sleep_idle_seconds = 0.0;
+    c.reply_reasoning_effort = nullptr;
     return c;
 }
 
@@ -831,6 +832,9 @@ mk_status_t mk_session_create(
             sc.auto_sleep_min_turns = session_cfg->auto_sleep_min_turns;
             sc.auto_sleep_pressure = session_cfg->auto_sleep_pressure;
             sc.auto_sleep_idle_seconds = session_cfg->auto_sleep_idle_seconds;
+            if (session_cfg->reply_reasoning_effort && session_cfg->reply_reasoning_effort[0]) {
+                sc.reply_reasoning_effort = session_cfg->reply_reasoning_effort;
+            }
         }
 
         auto handle = std::make_unique<mk_session>();

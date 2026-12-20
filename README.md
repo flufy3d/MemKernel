@@ -62,8 +62,11 @@ Full breakdown and ablations in [`docs/v05_ring0_math.md`](docs/v05_ring0_math.m
 | `NoMem` | 22.81% | 0.40% | 100.00% | 0.35% | 0.00% | 6.25% | 0.00% | 262.1 |
 | `LRU-RAG 128 KB` | 59.87% | 53.00% | 83.86% | 29.79% | 55.14% | 37.50% | 61.59% | 800.3 |
 | `MemKernel v0.4b` | 68.53% | 61.36% | 93.27% | 46.81% | 68.54% | 46.88% | 65.16% | 924.7 |
-| **`MemKernel v0.5` (Ring-0)** | **77.09%** | **72.60%** | **92.60%** | **56.74%** | **77.57%** | 44.79% | **79.19%** | **1,231.4 (-95.1%)** |
+| **`MemKernel v0.5` (Ring-0, `reply=none`)** | **77.09%** | **72.60%** | **92.60%** | **56.74%** | **77.57%** | 44.79% | **79.19%** | **1,231.4 (-95.1%)** |
+| **`MemKernel v0.5` (`reply=low`, 0 extra writes)** | **78.15%** | **73.96%** | **92.60%** | **58.16%** | **79.44%** | **54.17%** | **79.43%** | **1,256.4 (-95.0%)** |
 | `Full-Context` (25.1K tok) | 82.02% | 86.62% | 66.14% | 78.72% | 82.55% | 65.62% | 93.22% | 25,121.7 |
+
+- **Opt-in read/write-separated reasoning** (`session.reply_reasoning_effort="low"`, `reply_max_tokens=3072`, off by default for 100% zero-regression parity): reusing frozen `.npz` snapshots with **0 extra write/extract/sleep LLM calls** lifts LoCoMo across **all 5 categories with zero regression** (`All` `+1.06 pp` to `78.15%`, `Cat 1–4` `+1.36 pp` to `73.96%`, `Cat 3 Open-Domain` `+9.38 pp`, `Cat 2 Temporal` `+1.87 pp`, `Cat 1 Multi-Hop` `+1.42 pp`, only `1/1,986` truncated, `mean_reasoning_tokens=128.8`, `$0.58` Go allowance).
 
 ### 2. LongMemEval-S `pilot100` (100 Stratified Qs) & Full 500 (All 500 Qs, Strict 128 KB)
 
@@ -80,7 +83,20 @@ Full breakdown and ablations in [`docs/v05_ring0_math.md`](docs/v05_ring0_math.m
 - **Full 500**: **`67.80%`** overall (`68.03%` 6-type macro, `71.56%` 5-ability macro, `92.86%` `single-session-user`, `80.77%` `knowledge-update`, `69.92%` `temporal-reasoning`) in a strictly fixed `131,023 B` store across all 500 questions.
 - **32 KB extreme-pressure suite** (3.3× over-capacity mixed chat + coding, 160 probes): **`93.8%`** overall (`100%` chat, `100%` code updates, `100%` code constraints, `0` tool injections followed, `0/16` unstored fabrications, `-91.2%` prompt tokens vs Full-Context).
 
-### 3. Native Windows CUDA vs. WSL2 CUDA Latency & VRAM (RTX 5080 Laptop, v0.5 `conv-26.npz`)
+### 3. SWE-Bench-CL 4-Arm Continual Coding (`pytest-dev/pytest`, All 19 Official Tasks, 128 KB)
+
+Controlled-variable `ControlledCodingWorker` (`deepseek-v4.1-flash`, `worker_reasoning_effort="low"`, `max_steps=24`) over official SWE-bench Docker images via daemonless `udocker` (`19/19` gold patches pre-verified `resolved=True`; `$0.00` OpenCode Go, `0` violations):
+
+| Arm | **Resolved (Official F2P+P2P)** | Early Half (1–9) | Late Half (10–19) | Common-8 Mean Steps | Common-8 Mean Prompt Tok | Total Time | Total Allowance (Wrk+Mgr) |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `LRU-RAG` (128 KB naive RAG) | 10/19 (52.63%) | 7/9 (77.8%) | 3/10 (30.0%) | 16.50 | 141,862 | 36.9 min | $0.1222 |
+| `Full-Context` (unbounded history) | 11/19 (57.89%) | **9/9 (100.0%)** | 2/10 (20.0%) | 17.62 | 187,336 | 44.5 min | $0.1779 |
+| `NoMem` (stateless 0-memory) | **12/19 (63.16%)** | 8/9 (88.9%) | **4/10 (40.0%)** | 15.00 | 150,056 | 43.2 min | $0.1631 |
+| **`MemKernel v0.5` (128 KB Ring-0)** | **12/19 (63.16%)** | **9/9 (100.0%)** | 3/10 (30.0%) | **13.50** | **95,241 (-36.5% vs NoMem / -49.2% vs FC)** | **39.5 min** | **$0.1608** |
+
+- Beats `LRU-RAG` (`+10.53 pp`) and unbounded `Full-Context` (`+5.27 pp`, which collapsed from `9/9` early to `2/10` late due to stale-context distraction), while matching `NoMem` (`63.16%`) at lower total cost (including all 32 Manager `[T]`/sleep calls) and cutting common-solved prompt tokens by **-36.5% vs `NoMem`** and **-49.2% vs `Full-Context`** (`131,023 B` store at `10.88%` pressure, `2/2` `src=U` repo rules preserved, `12/12` patch precision).
+
+### 4. Native Windows CUDA vs. WSL2 CUDA Latency & VRAM (RTX 5080 Laptop, v0.5 `conv-26.npz`)
 
 End-to-end `Store::read()` / `Session::recall()` (`Qwen3-Embedding-0.6B` + `Qwen3-Reranker-0.6B`, `chunk_size=8`, `n=25` queries, zero other GPU load):
 

@@ -107,7 +107,7 @@ def test_swebench_cl_manager_worker_harness(tmp_path):
         seen_briefs.append(brief.as_prompt())
         return WorkerOutcome(resolved=True, summary=f"Fixed {issue['instance_id']} in worker.py:88", worker_prompt_tokens=200, n_steps=4)
 
-    for arm in ("memkernel", "lru_rag", "nomem"):
+    for arm in ("memkernel", "lru_rag", "full_context", "nomem"):
         seen_briefs.clear()
         ckpt = tmp_path / f"{arm}.jsonl"
         rep = run_swebench_cl_stream(
@@ -124,6 +124,9 @@ def test_swebench_cl_manager_worker_harness(tmp_path):
         assert rep["arm"] == arm and rep["n_issues"] == 2 and rep["resolved_rate"] == 1.0
         assert rep["dep_tasks_count"] == 1 and rep["dep_tasks_resolved_rate"] == 1.0
         assert "pytest -q" in seen_briefs[0]
+        if arm == "full_context":
+            assert "Fixed repo__1 in worker.py:88" in seen_briefs[1]
+            assert rep["results"][1]["recalled_for_brief"] == 1
 
 
 def test_override_capacity_preserves_other_store_fields():
@@ -291,3 +294,168 @@ def test_controlled_coding_worker_tool_loop_and_curriculum_loader(tmp_path):
     }), encoding="utf-8")
     loaded = load_swebench_cl_curriculum(cur_p, repos=["pytest-dev/pytest"])
     assert len(loaded) == 1 and "hints_text" not in loaded[0] and loaded[0]["FAIL_TO_PASS"] == ["t1"]
+
+
+def test_benchmarks_reply_reasoning_effort_only_touches_probe_calls(tmp_path):
+    from benchmarks.locomo import evaluate_locomo_dialogue
+    from benchmarks.longmemeval import evaluate_longmemeval_item
+    from memkernel.embed import CharTokenizer, HashEmbedder, LexReranker
+    from memkernel.llm import OpenAICompatibleClient
+
+    seen_locomo: list[tuple[str, dict]] = []
+
+    def ov_locomo(payload_str: str, _key: str, tag: str) -> str:
+        p = json.loads(payload_str)
+        seen_locomo.append((tag, p))
+        rf = p.get("response_format") or {}
+        sn = (rf.get("json_schema") or {}).get("name", "")
+        if sn in ("memkernel_memory_ops", "memkernel_sleep_ops"):
+            return json.dumps({"ops": []})
+        if sn in ("locomo_std_judge", "locomo_adv_judge"):
+            return json.dumps({"correct": True, "reason": "ok"})
+        return "Mochi"
+
+    llm_loc = OpenAICompatibleClient(
+        base_url="http://127.0.0.1:1/v1", model="deepseek-v4.1-flash", api_key="k",
+        reasoning_effort="none", use_cache=False, audit_path=None, override_fn=ov_locomo,
+    )
+    cfg = MemKernelConfig.from_preset(64, provider="mock")
+    cfg.llm.reasoning_effort = "none"
+    cfg.session.reply_reasoning_effort = "low"
+    cfg.session.reply_max_tokens = 2048
+    cfg.store.use_reranker = False
+    cfg.ops.update_style_focus = False
+
+    sample = {
+        "sample_id": "s1",
+        "conversation": {
+            "session_1_date_time": "1:00 pm on 5 May, 2026",
+            "session_1": [
+                {"speaker": "Alice", "text": "My cat is Mochi."},
+                {"speaker": "Bob", "text": "Cute!"},
+            ],
+        },
+        "qa": [{"question": "What is Alice's cat named?", "answer": "Mochi", "category": 4}],
+    }
+    judge_loc = LoCoMoJudge(llm_loc, model="deepseek-v4.1-flash")
+    # Test concurrent http_workers=2 path (used by default CLI)
+    rows = evaluate_locomo_dialogue(
+        sample, cfg, llm_loc, CharTokenizer(), HashEmbedder(), LexReranker(),
+        arm="memkernel", judge=judge_loc, snapshot_dir=tmp_path / "snaps", http_workers=2,
+    )
+    assert len(rows) == 1 and rows[0]["correct"] is True
+    for tag, p in seen_locomo:
+        if tag == "locomo_memkernel":
+            assert p["reasoning_effort"] == "low" and p["max_tokens"] == 2048
+        else:
+            assert p["reasoning_effort"] == "none", f"non-probe tag {tag} got {p.get('reasoning_effort')}"
+
+    seen_lme: list[tuple[str, dict]] = []
+
+    def ov_lme(payload_str: str, _key: str, tag: str) -> str:
+        p = json.loads(payload_str)
+        seen_lme.append((tag, p))
+        rf = p.get("response_format") or {}
+        sn = (rf.get("json_schema") or {}).get("name", "")
+        if sn in ("memkernel_memory_ops", "memkernel_sleep_ops"):
+            return json.dumps({"ops": []})
+        return "yes"
+
+    llm_lme = OpenAICompatibleClient(
+        base_url="http://127.0.0.1:1/v1", model="deepseek-v4.1-flash", api_key="k",
+        reasoning_effort="none", use_cache=False, audit_path=None, override_fn=ov_lme,
+    )
+    lme_item = {
+        "question_id": "q1",
+        "question_type": "single-session-user",
+        "question": "What port?",
+        "question_date": "2026-03-10",
+        "answer": "54321",
+        "haystack_dates": ["2026-03-01"],
+        "haystack_sessions": [[{"role": "user", "content": "Port is 54321."}, {"role": "assistant", "content": "OK."}]],
+    }
+    row_lme = evaluate_longmemeval_item(
+        lme_item, cfg, llm_lme, CharTokenizer(), HashEmbedder(), LexReranker(),
+        arm="memkernel", judge=LongMemEvalJudge(llm_lme, model="deepseek-v4.1-flash"),
+    )
+    assert row_lme["correct"] is True
+    for tag, p in seen_lme:
+        if tag == "lme_memkernel":
+            assert p["reasoning_effort"] == "low" and p["max_tokens"] == 2048
+        else:
+            assert p["reasoning_effort"] == "none", f"non-probe tag {tag} got {p.get('reasoning_effort')}"
+
+
+def test_udocker_executor_and_pytest_target_sanitization(monkeypatch):
+    import subprocess
+    from benchmarks.swebench_worker import UdockerContainerExecutor, _sanitize_test_targets, parse_pytest_log
+
+    test_patch = "--- a/testing/test_capture.py\n+++ b/testing/test_capture.py\n@@ -1 +1 @@\n"
+    san = _sanitize_test_targets(
+        "pytest-dev/pytest",
+        ["[100%]", "test_capsysbinary.py::test_hello", "testing/test_capture.py::TestA::test_ok"],
+        test_patch,
+    )
+    assert san == ["testing/test_capture.py::TestA::test_ok"]
+
+    # Official SWE-bench parse_log_pytest semantics + failure-dominance on truncated prefix
+    parsed = parse_pytest_log(
+        "PASSED testing/test_mark_expression.py::test_basic[not true-False]\n"
+        "FAILED testing/test_mark_expression.py::test_basic[not false-True] - AssertionError\n"
+        "PASSED testing/test_capture.py::TestA::test_f2p\n"
+        "PASSED testing/test_capture.py::TestA::test_p2p[SysCapture(2, fd)]\n"
+    )
+    assert parsed["testing/test_capture.py::TestA::test_f2p"] == "PASSED"
+    assert parsed["testing/test_capture.py::TestA::test_p2p[SysCapture(2,"] == "PASSED"
+    assert parsed["testing/test_mark_expression.py::test_basic[not"] == "FAILED"
+
+    calls: list[list[str]] = []
+
+    def fake_run(cmd, **_kw):
+        calls.append(list(cmd))
+        if "images" in cmd:
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+        if "ps" in cmd:
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+        if "run" in cmd and "git diff" in cmd[-1]:
+            return subprocess.CompletedProcess(cmd, 0, stdout="diff --git a/x.py b/x.py\n+fix\n \n", stderr="")
+        if "run" in cmd and "pytest -rA" in cmd[-1]:
+            return subprocess.CompletedProcess(
+                cmd,
+                0,
+                stdout=(
+                    "PASSED testing/test_capture.py::TestA::test_f2p\n"
+                    "PASSED testing/test_capture.py::TestA::test_p2p[SysCapture(2, fd)]\n"
+                ),
+                stderr="",
+            )
+        return subprocess.CompletedProcess(cmd, 0, stdout="ok", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    ex = UdockerContainerExecutor(execmode="P2", reuse_containers=True)
+    issue = {
+        "instance_id": "pytest-dev__pytest-5262",
+        "repo": "pytest-dev/pytest",
+        "base_commit": "58e6a09db4",
+        "test_patch": test_patch,
+        "FAIL_TO_PASS": ["testing/test_capture.py::TestA::test_f2p"],
+        "PASS_TO_PASS": ["[100%]", "testing/test_capture.py::TestA::test_p2p[SysCapture(2,"],
+    }
+    sess = ex.start_issue_container(issue)
+    diff = sess.git_diff()
+    assert diff == "diff --git a/x.py b/x.py\n+fix\n \n"
+    sess.close()
+
+    ev = ex.evaluate_patch(issue, diff)
+    assert ev["resolved"] is True
+    assert ev["f2p_passed"] == 1 and ev["f2p_total"] == 1
+    assert ev["p2p_passed"] == 1 and ev["p2p_total"] == 1
+    # Container created once and reused cleanly with --nobanner, git reset --hard, and git checkout before test_patch
+    assert sum(1 for c in calls if "create" in c) == 1
+    assert sum(1 for c in calls if "setup" in c and "--execmode=P2" in c) == 1
+    run_cmds = [c for c in calls if "run" in c]
+    assert all("--quiet" in c and "--nobanner" in c and "--allow-root" in c for c in run_cmds)
+    assert any("git reset --hard 58e6a09db4 && git clean -fd" in c[-1] for c in run_cmds)
+    assert any("git checkout -- testing/test_capture.py" in c[-1] for c in run_cmds)
+    pytest_cmds = [c[-1] for c in run_cmds if "pytest -rA" in c[-1]]
+    assert len(pytest_cmds) == 1 and "testing/test_capture.py" in pytest_cmds[0] and "[100%]" not in pytest_cmds[0]

@@ -395,6 +395,7 @@ typedef struct mk_session_config {
     int32_t      auto_sleep_min_turns;
     double       auto_sleep_pressure;
     double       auto_sleep_idle_seconds;
+    const char * reply_reasoning_effort; /* NULL -> inherit llm_config.reasoning_effort */
 } mk_session_config_t;
 
 MK_API mk_llm_config_t     mk_llm_config_default(void);

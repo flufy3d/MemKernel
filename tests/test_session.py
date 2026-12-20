@@ -137,3 +137,103 @@ def test_advance_day_defers_sleep_to_save_calls():
     sess.ingest_turn("Day 2 note beta 67890.", day=2, sleep_on_day_change=False)
     assert sess.cur_day == 2
     assert not any(c.get("tag") == "sleep_cluster" for c in llm.calls)
+
+
+def test_reply_reasoning_effort_default_zero_regression_and_write_read_separation():
+    import json
+    from memkernel.llm import OpenAICompatibleClient
+
+    def make_client(records: list[dict]) -> OpenAICompatibleClient:
+        def override(payload_str: str, cache_key: str, tag: str) -> str:
+            payload = json.loads(payload_str)
+            records.append({"payload_str": payload_str, "payload": payload, "cache_key": cache_key, "tag": tag})
+            rf = payload.get("response_format") or {}
+            sname = (rf.get("json_schema") or {}).get("name", "")
+            if sname == "memkernel_memory_ops":
+                return json.dumps({"ops": []})
+            if sname == "memkernel_tool_ops":
+                return json.dumps({"ops": [{"entities": ["svc-auth"], "fact": "svc-auth uses port 8443."}]})
+            if sname == "memkernel_sleep_ops":
+                return json.dumps({"ops": []})
+            return "Answer."
+
+        return OpenAICompatibleClient(
+            base_url="http://127.0.0.1:1/v1",
+            model="deepseek-v4.1-flash",
+            api_key="k",
+            reasoning_effort="none",
+            use_cache=False,
+            audit_path=None,
+            override_fn=override,
+        )
+
+    # 1. Verify default SessionConfig().reply_reasoning_effort is None and matches baseline payload/key byte-for-byte
+    assert SessionConfig().reply_reasoning_effort is None
+    rec_off: list[dict] = []
+    c_off = make_client(rec_off)
+    s_off = MemKernelSession(
+        c_off, CharTokenizer(), HashEmbedder(), LexReranker(),
+        session_cfg=SessionConfig(arm="memkernel", model="deepseek-v4.1-flash", window_k=0, auto_sleep_enabled=False),
+        store_cfg=StoreConfig(capacity_kb=64, use_reranker=False),
+        ops_cfg=OpsConfig(evict_chunk=1, update_style_focus=False),
+    )
+    s_off.answer_probe("What port is svc-auth on?")
+    s_off.chat("Remember svc-auth uses port 8443.")
+    s_off.drain()
+    # Build direct baseline payload via client.chat without reasoning_effort override
+    rec_base: list[dict] = []
+    c_base = make_client(rec_base)
+    c_base.chat(rec_off[0]["payload"]["messages"], model="deepseek-v4.1-flash", max_tokens=512, temperature=0.0, tag="probe")
+    assert rec_off[0]["payload_str"] == rec_base[0]["payload_str"]
+    assert rec_off[0]["cache_key"] == rec_base[0]["cache_key"]
+    assert all(r["payload"].get("reasoning_effort") == "none" for r in rec_off)
+
+    # 2. Verify read/write separation when reply_reasoning_effort="low" is enabled
+    rec_on: list[dict] = []
+    c_on = make_client(rec_on)
+    s_on = MemKernelSession(
+        c_on, CharTokenizer(), HashEmbedder(), LexReranker(),
+        session_cfg=SessionConfig(
+            arm="memkernel",
+            model="deepseek-v4.1-flash",
+            window_k=0,
+            reply_max_tokens=2048,
+            reply_reasoning_effort="low",
+            auto_sleep_enabled=False,
+        ),
+        store_cfg=StoreConfig(capacity_kb=64, use_reranker=False),
+        ops_cfg=OpsConfig(evict_chunk=1, update_style_focus=False),
+    )
+    assert s_on._native_sess is not None
+    # Reply calls (answer_probe, chat, chat_stream, native answer_probe) get "low" + 2048
+    s_on.answer_probe("What port is svc-auth on?")
+    s_on.chat("Remember svc-auth uses port 8443.")
+    streamed = "".join(s_on.chat_stream("Stream check?"))
+    assert streamed == "Answer."
+    # Per-call override beats SessionConfig.reply_reasoning_effort
+    s_on.answer_probe("Override check?", reasoning_effort="medium")
+    # Native C++ Session.answer_probe also respects reply_reasoning_effort
+    s_on._native_sess.answer_probe("Native probe check?", "native_probe")
+    # Background tool ingest & sleep must stay strictly at llm.reasoning_effort ("none")
+    s_on.ingest_subagent_report("Check auth", "svc-auth uses port 8443.")
+    s_on.sleep_now(advance_day=False, flush_window=True)
+    s_on.drain()
+
+    by_tag: dict[str, list[dict]] = {}
+    for r in rec_on:
+        by_tag.setdefault(r["tag"], []).append(r)
+
+    assert by_tag["probe"][0]["payload"]["reasoning_effort"] == "low"
+    assert by_tag["probe"][0]["payload"]["max_tokens"] == 2048
+    assert by_tag["probe"][1]["payload"]["reasoning_effort"] == "medium"
+    assert by_tag["native_probe"][0]["payload"]["reasoning_effort"] == "low"
+    assert by_tag["chat"][0]["payload"]["reasoning_effort"] == "low"
+    assert by_tag["chat"][1]["payload"]["reasoning_effort"] == "low"
+
+    # All background write / tool / sleep calls MUST remain "none"
+    bg_calls = [r for r in rec_on if r["tag"] not in ("probe", "native_probe", "chat")]
+    assert len(bg_calls) >= 2
+    for r in bg_calls:
+        assert r["payload"].get("reasoning_effort") == "none", f"background call {r['tag']} leaked effort: {r['payload']}"
+    s_off.close()
+    s_on.close()

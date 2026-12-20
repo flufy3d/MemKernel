@@ -195,6 +195,9 @@ class SessionConfig:
     read_token_budget: Optional[int] = 512
     reply_max_tokens: int = 512
     reply_temperature: float = 0.0
+    # Optional per-reply reasoning_effort override (None = inherit llm.reasoning_effort; background write/sleep untouched).
+    # When enabled (e.g. "low"/"medium"), raise reply_max_tokens (e.g. 2048) to avoid thinking tokens causing finish_reason="length".
+    reply_reasoning_effort: Optional[str] = None
     full_context_max_tool_chars: int = 1800
     # Automatic background/inline sleep consolidation triggers
     auto_sleep_enabled: bool = True

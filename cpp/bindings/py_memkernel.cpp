@@ -859,6 +859,7 @@ NB_MODULE(_native, m) {
         .def_rw("read_token_budget", &mk::SessionConfig::read_token_budget)
         .def_rw("reply_max_tokens", &mk::SessionConfig::reply_max_tokens)
         .def_rw("reply_temperature", &mk::SessionConfig::reply_temperature)
+        .def_rw("reply_reasoning_effort", &mk::SessionConfig::reply_reasoning_effort)
         .def_rw("full_context_max_tool_chars", &mk::SessionConfig::full_context_max_tool_chars)
         .def_rw("auto_sleep_enabled", &mk::SessionConfig::auto_sleep_enabled)
         .def_rw("auto_sleep_min_turns", &mk::SessionConfig::auto_sleep_min_turns)
@@ -876,6 +877,7 @@ NB_MODULE(_native, m) {
     nb::class_<mk::ChatResult>(m, "ChatResult")
         .def_ro("reply", &mk::ChatResult::reply)
         .def_ro("model", &mk::ChatResult::model)
+        .def_ro("finish_reason", &mk::ChatResult::finish_reason)
         .def_prop_ro("tool_calls_json", [](const mk::ChatResult & r) { return r.tool_calls.dump(); })
         .def_ro("recall", &mk::ChatResult::recall)
         .def_ro("prompt_tokens", &mk::ChatResult::prompt_tokens)
@@ -957,7 +959,8 @@ NB_MODULE(_native, m) {
             return s.impl->ingest_subagent_report(task, report, day);
         }, nb::arg("task"), nb::arg("report"), nb::arg("day") = std::nullopt)
         .def("chat", [](PySession & s, const std::string & user, const std::string & tool,
-                        std::optional<int32_t> day, bool record_hits, const std::string & tag, nb::object on_delta) {
+                        std::optional<int32_t> day, bool record_hits, const std::string & tag, nb::object on_delta,
+                        std::optional<std::string> reasoning_effort, std::optional<int32_t> max_tokens) {
             mk::LLMClient::StreamDeltaFn cb;
             if (!on_delta.is_none()) {
                 cb = [&on_delta](const std::string & delta) {
@@ -966,13 +969,16 @@ NB_MODULE(_native, m) {
                 };
             }
             nb::gil_scoped_release rel;
-            return s.impl->chat(user, tool, day, record_hits, tag, cb);
+            return s.impl->chat(user, tool, day, record_hits, tag, cb, reasoning_effort, max_tokens);
         }, nb::arg("user"), nb::arg("tool") = "", nb::arg("day") = std::nullopt,
-           nb::arg("record_hits") = true, nb::arg("tag") = "chat", nb::arg("on_delta") = nb::none())
-        .def("answer_probe", [](PySession & s, const std::string & q, const std::string & tag) {
+           nb::arg("record_hits") = true, nb::arg("tag") = "chat", nb::arg("on_delta") = nb::none(),
+           nb::arg("reasoning_effort") = std::nullopt, nb::arg("max_tokens") = std::nullopt)
+        .def("answer_probe", [](PySession & s, const std::string & q, const std::string & tag,
+                                std::optional<std::string> reasoning_effort, std::optional<int32_t> max_tokens) {
             nb::gil_scoped_release rel;
-            return s.impl->answer_probe(q, tag);
-        }, nb::arg("query"), nb::arg("tag") = "probe")
+            return s.impl->answer_probe(q, tag, reasoning_effort, max_tokens);
+        }, nb::arg("query"), nb::arg("tag") = "probe",
+           nb::arg("reasoning_effort") = std::nullopt, nb::arg("max_tokens") = std::nullopt)
         .def("save", [](PySession & s, const std::string & path) { nb::gil_scoped_release rel; s.impl->save(path); })
         .def("load", [](PySession & s, const std::string & path) { nb::gil_scoped_release rel; s.impl->load(path); })
         .def("close", &PySession::close);

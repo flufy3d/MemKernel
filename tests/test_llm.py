@@ -51,3 +51,41 @@ def test_build_llm_client_factory():
     c = build_llm_client(LLMConfig(provider="llama_cpp", base_url="http://127.0.0.1:8080/v1", model="local-model", api_key="EMPTY"))
     assert isinstance(c, OpenAICompatibleClient)
     assert not c.enforce_go_billing
+
+
+def test_chat_and_chat_stream_reasoning_effort_override_and_cache_key_parity():
+    seen: list[tuple[str, str, str]] = []
+
+    def override(payload_str: str, cache_key: str, tag: str) -> str:
+        seen.append((payload_str, cache_key, tag))
+        return "ok"
+
+    client = OpenAICompatibleClient(
+        base_url="http://127.0.0.1:1/v1",
+        model="deepseek-v4.1-flash",
+        api_key="k",
+        reasoning_effort="none",
+        use_cache=False,
+        audit_path=None,
+        override_fn=override,
+    )
+    msgs = [{"role": "user", "content": "2+2?"}]
+    client.chat(msgs, max_tokens=512, temperature=0.0, tag="base")
+    deltas: list[str] = []
+    client.chat_stream(msgs, on_delta=deltas.append, max_tokens=512, temperature=0.0, tag="stream_default")
+    client.chat_stream(msgs, on_delta=deltas.append, max_tokens=2048, temperature=0.0, reasoning_effort="low", tag="stream_low")
+
+    assert deltas == ["ok", "ok"]
+    import json
+    p0, k0, _ = seen[0]
+    p1, k1, _ = seen[1]
+    p2, k2, _ = seen[2]
+    # Default chat_stream (reasoning_effort=None) produces exact byte-for-byte identical payload & SHA-256 key as chat()
+    assert p0 == p1
+    assert k0 == k1
+    assert json.loads(p0)["reasoning_effort"] == "none"
+    # Overriding reasoning_effort on chat_stream changes only that request's payload & cache key
+    j2 = json.loads(p2)
+    assert j2["reasoning_effort"] == "low"
+    assert j2["max_tokens"] == 2048
+    assert k2 != k0

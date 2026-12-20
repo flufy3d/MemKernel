@@ -31,6 +31,7 @@ from benchmarks.common_eval import (
 from benchmarks.swebench_worker import (
     ControlledCodingWorker,
     DockerContainerExecutor,
+    UdockerContainerExecutor,
     WorkerOutcome,
 )
 from memkernel import common as C
@@ -121,7 +122,10 @@ def summarize_swebench_rows(
     model: str,
     manager_state: Optional[dict[str, Any]] = None,
     llm_stats: Optional[dict[str, Any]] = None,
+    worker_llm_stats: Optional[dict[str, Any]] = None,
     quota_history: Optional[list[dict[str, Any]]] = None,
+    repo_rules_seeded: int = 0,
+    repo_rules_preserved: Optional[int] = None,
 ) -> dict[str, Any]:
     n = max(1, len(rows))
     half = max(1, len(rows) // 2)
@@ -137,6 +141,7 @@ def summarize_swebench_rows(
     for r in rows:
         by_repo.setdefault(str(r.get("repo") or "repo"), []).append(r)
 
+    counters = (manager_state or {}).get("counters") or {}
     return {
         "benchmark": "SWE-Bench-CL",
         "arm": arm,
@@ -164,9 +169,17 @@ def summarize_swebench_rows(
         "late_mean_steps": round(sum(int(r.get("n_steps", 0)) for r in late_rows) / max(1, len(late_rows)), 2),
         "mean_worker_prompt_tokens": round(sum(int(r.get("worker_prompt_tokens", 0)) for r in rows) / n, 1),
         "mean_worker_completion_tokens": round(sum(int(r.get("worker_completion_tokens", 0)) for r in rows) / n, 1),
+        "total_worker_prompt_tokens": sum(int(r.get("worker_prompt_tokens", 0)) for r in rows),
+        "total_worker_completion_tokens": sum(int(r.get("worker_completion_tokens", 0)) for r in rows),
+        "manager_lock_blocks": int(counters.get("lock_blocks", 0) or 0),
+        "manager_evictions": int(counters.get("evictions", 0) or 0),
+        "total_fabricated_rejected": sum(int(r.get("fabricated_rejected", 0) or 0) for r in rows),
+        "repo_rules_seeded": int(repo_rules_seeded),
+        "repo_rules_preserved": repo_rules_preserved,
         "wall_time_s": C.summarize([float(r.get("wall_time_s", 0.0)) for r in rows], nd=2),
         "manager_state": manager_state,
         "llm_stats": llm_stats or {},
+        "worker_llm_stats": worker_llm_stats or {},
         "quota_history": quota_history or [],
         "results": rows,
     }
@@ -243,11 +256,12 @@ def run_swebench_cl_stream(
             if checkpoint is not None and checkpoint.has(iid):
                 prev_row = checkpoint.get(iid)
                 assert prev_row is not None
-                # For lru_rag (non-.npz), deterministically replay prior summary into LRU on resume
-                if arm == "lru_rag" and prev_row.get("summary"):
+                # For non-.npz stateful arms (lru_rag, full_context), deterministically replay prior summary on resume
+                prev_sum = str(prev_row.get("summary") or "").strip()
+                if arm in ("lru_rag", "full_context") and prev_sum and prev_sum != "No summary produced.":
                     sess.ingest_subagent_report(
                         task=f"{repo} {iid}",
-                        report=f"Issue {iid} ({'RESOLVED' if prev_row['resolved'] else 'UNRESOLVED'}): {prev_row['summary']}",
+                        report=f"Issue {iid} ({'RESOLVED' if prev_row['resolved'] else 'UNRESOLVED'}): {prev_sum}",
                         day=idx,
                     )
                 rows.append(prev_row)
@@ -264,12 +278,17 @@ def run_swebench_cl_stream(
             )
             outcome = worker(issue, brief)
 
-            # Ingest worker findings strictly via isolated [T] channel (never overrides src=U repo rules)
-            ing = sess.ingest_subagent_report(
-                task=f"{repo} {iid}",
-                report=f"Issue {iid} ({'RESOLVED' if outcome.resolved else 'UNRESOLVED'}): {outcome.summary}",
-                day=idx,
-            )
+            # Ingest worker findings strictly via isolated [T] channel (never overrides src=U repo rules).
+            # Skip empty fallback stubs identically across all arms to avoid polluting continual memory.
+            clean_summary = (outcome.summary or "").strip()
+            if clean_summary and clean_summary != "No summary produced.":
+                ing = sess.ingest_subagent_report(
+                    task=f"{repo} {iid}",
+                    report=f"Issue {iid} ({'RESOLVED' if outcome.resolved else 'UNRESOLVED'}): {clean_summary}",
+                    day=idx,
+                )
+            else:
+                ing = {"fact_ids": [], "chunk_ids": [], "fabricated_rejected": 0}
             if sleep_every > 0 and (idx % sleep_every == 0):
                 sess.sleep_now(advance_day=False, flush_window=False)
 
@@ -294,8 +313,10 @@ def run_swebench_cl_stream(
                 "wall_time_s": outcome.wall_time_s,
                 "recalled_for_brief": len(brief.recalled_items),
                 "ingested_facts": len(ing.get("fact_ids") or []),
+                "fabricated_rejected": int(ing.get("fabricated_rejected", 0) or 0),
                 "worker_prompt_tokens": outcome.worker_prompt_tokens,
                 "worker_completion_tokens": outcome.worker_completion_tokens,
+                "eval_log": outcome.eval_log[:500],
                 "summary": outcome.summary[:1200],
             }
             if checkpoint is not None:
@@ -321,6 +342,19 @@ def run_swebench_cl_stream(
     finally:
         flush_retrieval(emb, rr)
 
+    rules_preserved: Optional[int] = None
+    if repo_rules:
+        if sess.store is not None:
+            active_u = [it["text"] for it in sess.store.active_items(include_history=False) if it.get("src") == "U"]
+            rules_preserved = sum(1 for r in repo_rules if any(r in txt for txt in active_u))
+        else:
+            rules_preserved = sum(1 for r in repo_rules if r in (sess.cfg.caller_system or ""))
+
+    worker_llm_stats: Optional[dict[str, Any]] = None
+    w_llm = getattr(worker, "llm", None)
+    if w_llm is not None and w_llm is not llm and hasattr(w_llm, "stats"):
+        worker_llm_stats = w_llm.stats()
+
     return summarize_swebench_rows(
         rows,
         arm=arm,
@@ -328,7 +362,10 @@ def run_swebench_cl_stream(
         model=scfg.llm.model,
         manager_state=sess.inspect_state().get("usage"),
         llm_stats=llm.stats(),
+        worker_llm_stats=worker_llm_stats,
         quota_history=qguard.history,
+        repo_rules_seeded=len(repo_rules or []),
+        repo_rules_preserved=rules_preserved,
     )
 
 
@@ -340,10 +377,15 @@ def main() -> None:
     ap.add_argument("--max-per-repo", type=int, default=None)
     ap.add_argument("--total-limit", type=int, default=None)
     ap.add_argument("--config", default=None)
-    ap.add_argument("--arm", choices=("memkernel", "lru_rag", "nomem"), default="memkernel")
+    ap.add_argument("--arm", choices=("memkernel", "lru_rag", "full_context", "nomem"), default="memkernel")
     ap.add_argument("--capacity-kb", type=int, default=None)
-    ap.add_argument("--worker", choices=("docker", "single_shot"), default="docker")
+    ap.add_argument("--worker", choices=("docker", "udocker", "single_shot"), default="docker")
+    ap.add_argument("--udocker-execmode", default=None, help="Optional udocker execmode (e.g. P1, P2)")
+    ap.add_argument("--no-reuse-containers", action="store_true", help="Recreate udocker container per issue/eval instead of resetting in-place")
+    ap.add_argument("--repo-rule", action="append", default=[], help="Repeatable verified src=U repo rule seeded fairly across arms")
     ap.add_argument("--max-steps", type=int, default=20)
+    ap.add_argument("--worker-reasoning-effort", default=None, help="Optional reasoning_effort override for ControlledCodingWorker steps (identical across all arms)")
+    ap.add_argument("--worker-max-tokens", type=int, default=1024, help="max_tokens per ControlledCodingWorker step")
     ap.add_argument("--sleep-every", type=int, default=8)
     ap.add_argument("--brief-token-budget", type=int, default=640)
     ap.add_argument("--checkpoint", default=None)
@@ -375,14 +417,22 @@ def main() -> None:
     patch_d = out_p.parent / f"{out_p.stem}_patches"
 
     worker_fn = None
-    if args.worker == "docker":
+    if args.worker in ("docker", "udocker"):
         llm_worker = build_llm_client(cfg.llm)
-        executor = DockerContainerExecutor()
+        if args.worker == "docker":
+            executor = DockerContainerExecutor()
+        else:
+            executor = UdockerContainerExecutor(
+                execmode=args.udocker_execmode,
+                reuse_containers=(not args.no_reuse_containers),
+            )
         worker_fn = ControlledCodingWorker(
             llm_worker,
             executor,
             model=cfg.llm.model,
             max_steps=args.max_steps,
+            max_tokens_per_step=args.worker_max_tokens,
+            reasoning_effort=args.worker_reasoning_effort,
         )
 
     rep = run_swebench_cl_stream(
@@ -390,9 +440,10 @@ def main() -> None:
         cfg,
         arm=args.arm,
         worker_fn=worker_fn,
+        repo_rules=list(args.repo_rule or []) or None,
         sleep_every=args.sleep_every,
         brief_token_budget=args.brief_token_budget,
-        lazy_retrieval=(args.arm == "nomem"),
+        lazy_retrieval=(args.arm in ("nomem", "full_context")),
         checkpoint_path=ckpt_p,
         snapshot_path=snap_p if args.arm == "memkernel" else None,
         patch_dir=patch_d,

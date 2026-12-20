@@ -78,6 +78,7 @@ class WebUIApp:
             window_k=scfg.window_k,
             reply_max_tokens=scfg.reply_max_tokens,
             reply_temperature=scfg.reply_temperature,
+            reply_reasoning_effort=scfg.reply_reasoning_effort,
         )
         self.nomem_sess = MemKernelSession(
             self.llm, self.tok, self.emb, self.rr,

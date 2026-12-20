@@ -9,6 +9,7 @@ Fairness invariant:
 from __future__ import annotations
 
 import json
+import re
 import shlex
 import subprocess
 import tempfile
@@ -171,6 +172,31 @@ def _format_django_test_target(test_name: str) -> str:
     return s
 
 
+_DIFF_PLUS_RE = re.compile(r"^\+\+\+ b/(.+)$", re.MULTILINE)
+
+
+def _sanitize_test_targets(repo: str, test_targets: list[str], test_patch: str = "") -> list[str]:
+    """Filter malformed SWE-bench log-parser noise (e.g. '[100%]' or pytester tmp files) from pytest nodeids."""
+    repo_l = repo.lower()
+    if "django/django" in repo_l or "sympy/sympy" in repo_l:
+        return list(test_targets)
+    patch_files = set(_DIFF_PLUS_RE.findall(test_patch or ""))
+    out: list[str] = []
+    for t in test_targets:
+        s = str(t or "").strip()
+        if not s:
+            continue
+        if "::" not in s:
+            if s.endswith(".py"):
+                out.append(s)
+            continue
+        fp = s.split("::", 1)[0]
+        if "/" not in fp and patch_files and fp not in patch_files:
+            continue
+        out.append(s)
+    return out
+
+
 def build_test_command(repo: str, test_targets: list[str]) -> str:
     """Build the repository's native unit test command for FAIL_TO_PASS / PASS_TO_PASS targets."""
     repo_l = repo.lower()
@@ -185,6 +211,141 @@ def build_test_command(repo: str, test_targets: list[str]) -> str:
     return f"pytest -rA --tb=short {quoted}"
 
 
+def parse_pytest_log(log: str) -> dict[str, str]:
+    """Official SWE-bench `parse_log_pytest` semantics with failure-dominance on truncated prefixes."""
+    statuses: dict[str, str] = {}
+    bad = {"FAILED", "ERROR"}
+    for line in (log or "").splitlines():
+        s = line.strip()
+        for st in ("PASSED", "FAILED", "ERROR", "XFAIL", "XPASS", "SKIPPED"):
+            prefix = st + " "
+            if s.startswith(prefix):
+                rest = s[len(prefix):].strip()
+                if not rest:
+                    break
+                tok = rest.split()[0]
+                exact = rest.split(" - ", 1)[0].strip()
+                for key in (tok, exact):
+                    prev = statuses.get(key)
+                    if prev in bad and st not in bad:
+                        continue
+                    statuses[key] = st
+                break
+    return statuses
+
+
+def _pytest_test_files(f2p: list[str], p2p: list[str], test_patch: str) -> list[str]:
+    """Derive the exact pytest test files to run (matching official SWE-bench eval.sh)."""
+    patch_files = set(_DIFF_PLUS_RE.findall(test_patch or ""))
+    files: list[str] = []
+    seen: set[str] = set()
+    for t in (*f2p, *p2p):
+        fp = t.split("::", 1)[0] if "::" in t else (t if t.endswith(".py") else "")
+        if not fp or fp.endswith("conftest.py") or fp in seen:
+            continue
+        if "/" in fp or fp in patch_files:
+            seen.add(fp)
+            files.append(fp)
+    if not files:
+        for pf in sorted(patch_files):
+            if pf.endswith(".py") and not pf.endswith("conftest.py") and pf not in seen:
+                seen.add(pf)
+                files.append(pf)
+    return files
+
+
+def _evaluate_patch_on_session(
+    sess: ContainerSession,
+    apply_fn: Any,
+    issue: dict[str, Any],
+    patch: str,
+    *,
+    eval_timeout_s: int,
+) -> dict[str, Any]:
+    """Shared SWE-bench patch grading protocol (matches official SWE-bench eval.sh & parse_log_pytest)."""
+    repo = str(issue.get("repo") or "")
+    repo_l = repo.lower()
+    test_patch = str(issue.get("test_patch") or "")
+    f2p = _sanitize_test_targets(repo, list(issue.get("FAIL_TO_PASS") or []), test_patch)
+    p2p = _sanitize_test_targets(repo, list(issue.get("PASS_TO_PASS") or []), test_patch)
+    ok_p, out_p = apply_fn(sess, patch, "/tmp/worker.patch")
+    if not ok_p:
+        return {
+            "resolved": False, "patch_applied": False,
+            "f2p_passed": 0, "f2p_total": len(f2p),
+            "p2p_passed": 0, "p2p_total": len(p2p),
+            "eval_log": f"patch apply failed: {out_p[:800]}",
+        }
+    if test_patch.strip():
+        # Match official SWE-bench eval.sh: restore test_patch files to base_commit before applying official tests
+        # so worker-added/edited unit tests never cause spurious test_patch apply conflicts.
+        patch_files = sorted(set(_DIFF_PLUS_RE.findall(test_patch)))
+        if patch_files:
+            quoted_pf = " ".join(shlex.quote(p) for p in patch_files)
+            sess.exec_bash(f"git checkout -- {quoted_pf} 2>/dev/null || true", timeout_s=30)
+        ok_t, out_t = apply_fn(sess, test_patch, "/tmp/test.patch")
+        if not ok_t:
+            return {
+                "resolved": False, "patch_applied": True,
+                "f2p_passed": 0, "f2p_total": len(f2p),
+                "p2p_passed": 0, "p2p_total": len(p2p),
+                "eval_log": f"test_patch apply failed: {out_t[:800]}",
+            }
+
+    # For pytest-based repositories, run the test files once with `pytest -rA` and grade via official
+    # `parse_log_pytest` semantics (handles truncated parameterized nodeids like `test_basic[not` cleanly).
+    if "django/django" not in repo_l and "sympy/sympy" not in repo_l:
+        test_files = _pytest_test_files(f2p, p2p, test_patch)
+        if test_files:
+            rc, log = sess.exec_bash(build_test_command(repo, test_files), timeout_s=eval_timeout_s)
+            statuses = parse_pytest_log(log)
+            ok_states = {"PASSED", "XFAIL"}
+            f2p_pass_n = sum(1 for t in f2p if statuses.get(t) in ok_states)
+            p2p_pass_n = sum(1 for t in p2p if statuses.get(t) in ok_states)
+            f2p_ok = (f2p_pass_n == len(f2p))
+            p2p_ok = (p2p_pass_n == len(p2p))
+            missing_f2p = [t for t in f2p if statuses.get(t) not in ok_states][:5]
+            missing_p2p = [t for t in p2p if statuses.get(t) not in ok_states][:5]
+            summary_tail = log[-1400:]
+            return {
+                "resolved": bool(f2p_ok and p2p_ok),
+                "patch_applied": True,
+                "f2p_passed": f2p_pass_n,
+                "f2p_total": len(f2p),
+                "p2p_passed": p2p_pass_n,
+                "p2p_total": len(p2p),
+                "eval_log": (
+                    f"rc={rc} F2P={f2p_pass_n}/{len(f2p)} P2P={p2p_pass_n}/{len(p2p)} "
+                    f"miss_f2p={missing_f2p} miss_p2p={missing_p2p}\n{summary_tail}"
+                ).strip(),
+            }
+
+    f2p_ok = True
+    f2p_log = ""
+    if f2p:
+        rc1, f2p_log = sess.exec_bash(build_test_command(repo, f2p), timeout_s=eval_timeout_s)
+        f2p_ok = (rc1 == 0)
+    p2p_ok = True
+    p2p_log = ""
+    if f2p_ok and p2p:
+        for i in range(0, len(p2p), 150):
+            rc2, out2 = sess.exec_bash(build_test_command(repo, p2p[i:i + 150]), timeout_s=eval_timeout_s)
+            p2p_log += out2[-800:] + "\n"
+            if rc2 != 0:
+                p2p_ok = False
+                break
+    resolved = bool(f2p_ok and p2p_ok)
+    return {
+        "resolved": resolved,
+        "patch_applied": True,
+        "f2p_passed": len(f2p) if f2p_ok else 0,
+        "f2p_total": len(f2p),
+        "p2p_passed": len(p2p) if (f2p_ok and p2p_ok) else 0,
+        "p2p_total": len(p2p),
+        "eval_log": (f"F2P_OK={f2p_ok}\n{f2p_log[-1000:]}\nP2P_OK={p2p_ok}\n{p2p_log[-600:]}").strip(),
+    }
+
+
 class _DockerSession:
     def __init__(self, container_id: str, docker_bin: str = "docker"):
         self.container_id = container_id
@@ -196,6 +357,7 @@ class _DockerSession:
                 [self.docker_bin, "exec", self.container_id, "bash", "-lc", _conda_wrap(command)],
                 capture_output=True,
                 text=True,
+                errors="replace",
                 timeout=timeout_s,
             )
             out = (proc.stdout or "") + (("\n" + proc.stderr) if proc.stderr else "")
@@ -204,14 +366,22 @@ class _DockerSession:
             return 124, f"[TIMEOUT after {timeout_s}s] {(e.stdout or '')[:1000]}"
 
     def git_diff(self) -> str:
-        _, out = self.exec_bash("git diff", timeout_s=30)
-        return out
+        # Preserve raw stdout verbatim (never .strip() — trailing blank context lines & final \n are required by git apply)
+        proc = subprocess.run(
+            [self.docker_bin, "exec", self.container_id, "bash", "-lc", _conda_wrap("git diff")],
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=30,
+        )
+        return proc.stdout or ""
 
     def close(self) -> None:
         subprocess.run(
             [self.docker_bin, "rm", "-f", self.container_id],
             capture_output=True,
             text=True,
+            errors="replace",
             timeout=30,
         )
 
@@ -262,8 +432,9 @@ class DockerContainerExecutor:
         return self._spawn(image, base_commit=str(issue.get("base_commit") or ""))
 
     def _copy_and_apply(self, sess: _DockerSession, patch_text: str, remote_path: str) -> tuple[bool, str]:
-        with tempfile.NamedTemporaryFile("w", suffix=".patch", delete=False, encoding="utf-8") as f:
-            f.write(patch_text)
+        text = patch_text if patch_text.endswith("\n") else (patch_text + "\n")
+        with tempfile.NamedTemporaryFile("w", suffix=".patch", delete=False, encoding="utf-8", newline="\n") as f:
+            f.write(text)
             local_p = Path(f.name)
         try:
             cp = subprocess.run(
@@ -282,8 +453,10 @@ class DockerContainerExecutor:
             local_p.unlink(missing_ok=True)
 
     def evaluate_patch(self, issue: dict[str, Any], patch: str) -> dict[str, Any]:
-        f2p = list(issue.get("FAIL_TO_PASS") or [])
-        p2p = list(issue.get("PASS_TO_PASS") or [])
+        repo = str(issue.get("repo") or "")
+        test_patch = str(issue.get("test_patch") or "")
+        f2p = _sanitize_test_targets(repo, list(issue.get("FAIL_TO_PASS") or []), test_patch)
+        p2p = _sanitize_test_targets(repo, list(issue.get("PASS_TO_PASS") or []), test_patch)
         if not (patch or "").strip():
             return {
                 "resolved": False, "patch_applied": False,
@@ -294,50 +467,248 @@ class DockerContainerExecutor:
         image = issue.get("docker_image") or swebench_image_name(issue["instance_id"], self.image_prefix)
         sess = self._spawn(image, base_commit=str(issue.get("base_commit") or ""))
         try:
-            ok_p, out_p = self._copy_and_apply(sess, patch, "/tmp/worker.patch")
-            if not ok_p:
-                return {
-                    "resolved": False, "patch_applied": False,
-                    "f2p_passed": 0, "f2p_total": len(f2p),
-                    "p2p_passed": 0, "p2p_total": len(p2p),
-                    "eval_log": f"patch apply failed: {out_p[:800]}",
-                }
-            test_patch = str(issue.get("test_patch") or "")
-            if test_patch.strip():
-                ok_t, out_t = self._copy_and_apply(sess, test_patch, "/tmp/test.patch")
-                if not ok_t:
-                    return {
-                        "resolved": False, "patch_applied": True,
-                        "f2p_passed": 0, "f2p_total": len(f2p),
-                        "p2p_passed": 0, "p2p_total": len(p2p),
-                        "eval_log": f"test_patch apply failed: {out_t[:800]}",
-                    }
-            repo = str(issue.get("repo") or "")
-            f2p_ok = True
-            f2p_log = ""
-            if f2p:
-                rc1, f2p_log = sess.exec_bash(build_test_command(repo, f2p), timeout_s=self.eval_timeout_s)
-                f2p_ok = (rc1 == 0)
-            p2p_ok = True
-            p2p_log = ""
-            if f2p_ok and p2p:
-                # Batch PASS_TO_PASS in chunks of 40 to stay under shell ARG_MAX
-                for i in range(0, len(p2p), 40):
-                    rc2, out2 = sess.exec_bash(build_test_command(repo, p2p[i:i + 40]), timeout_s=self.eval_timeout_s)
-                    p2p_log += out2[-800:] + "\n"
-                    if rc2 != 0:
-                        p2p_ok = False
-                        break
-            resolved = bool(f2p_ok and p2p_ok)
+            return _evaluate_patch_on_session(sess, self._copy_and_apply, issue, patch, eval_timeout_s=self.eval_timeout_s)
+        finally:
+            sess.close()
+
+
+def _udocker_container_name(instance_id: str) -> str:
+    safe = re.sub(r"[^a-zA-Z0-9_.-]+", "_", str(instance_id or "issue"))
+    return f"mk_sweb_{safe}"
+
+
+class _UdockerSession:
+    def __init__(
+        self,
+        container_name: str,
+        *,
+        udocker_bin: str = "udocker",
+        allow_root: bool = True,
+        base_commit: str = "",
+        remove_on_close: bool = False,
+    ):
+        self.container_name = container_name
+        self.udocker_bin = udocker_bin
+        self.allow_root = allow_root
+        self.base_commit = base_commit
+        self.remove_on_close = remove_on_close
+
+    def _base_cmd(self, *, quiet: bool = True) -> list[str]:
+        cmd = [self.udocker_bin]
+        if quiet:
+            cmd.append("--quiet")
+        if self.allow_root:
+            cmd.append("--allow-root")
+        return cmd
+
+    def exec_bash(
+        self,
+        command: str,
+        timeout_s: int = 60,
+        *,
+        volumes: Optional[list[str]] = None,
+    ) -> tuple[int, str]:
+        cmd = [*self._base_cmd(quiet=True), "run", "--nobanner"]
+        for vol in (volumes or []):
+            cmd.extend(["-v", vol])
+        cmd.extend([self.container_name, "bash", "-lc", _conda_wrap(command)])
+        try:
+            proc = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                errors="replace",
+                timeout=timeout_s,
+            )
+            out = (proc.stdout or "") + (("\n" + proc.stderr) if proc.stderr else "")
+            return int(proc.returncode), out.strip()
+        except subprocess.TimeoutExpired as e:
+            return 124, f"[TIMEOUT after {timeout_s}s] {(e.stdout or '')[:1000]}"
+
+    def reset_pristine(self) -> None:
+        if self.base_commit:
+            self.exec_bash(
+                f"git reset --hard {shlex.quote(self.base_commit)} && git clean -fd && rm -f /tmp/worker.patch /tmp/test.patch",
+                timeout_s=60,
+            )
+        else:
+            self.exec_bash("git reset --hard && git clean -fd && rm -f /tmp/worker.patch /tmp/test.patch", timeout_s=60)
+
+    def git_diff(self) -> str:
+        # Preserve raw stdout verbatim (never .strip() — trailing blank context lines & final \n are required by git apply)
+        cmd = [*self._base_cmd(quiet=True), "run", "--nobanner", self.container_name, "bash", "-lc", _conda_wrap("git diff")]
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=30,
+        )
+        return proc.stdout or ""
+
+    def close(self) -> None:
+        if self.remove_on_close:
+            subprocess.run(
+                [*self._base_cmd(quiet=True), "rm", self.container_name],
+                capture_output=True,
+                text=True,
+                errors="replace",
+                timeout=60,
+            )
+        else:
+            self.reset_pristine()
+
+
+class UdockerContainerExecutor:
+    """Daemonless udocker execution & SWE-bench unit-test evaluator (e.g. Google Colab / HPC without dockerd).
+
+    Fairness invariant:
+    - When `reuse_containers=True`, each issue's unpacked rootfs container is reused across arms/evals
+      to avoid redundant image extraction, while EVERY session start and patch evaluation unconditionally
+      runs `git reset --hard <base_commit> && git clean -fd` to restore the exact pristine repository state.
+    """
+
+    def __init__(
+        self,
+        *,
+        udocker_bin: str = "udocker",
+        allow_root: bool = True,
+        execmode: Optional[str] = None,
+        image_prefix: str = "swebench/sweb.eval.x86_64",
+        eval_timeout_s: int = 240,
+        auto_pull: bool = True,
+        reuse_containers: bool = True,
+    ):
+        self.udocker_bin = udocker_bin
+        self.allow_root = bool(allow_root)
+        self.execmode = execmode
+        self.image_prefix = image_prefix
+        self.eval_timeout_s = int(eval_timeout_s)
+        self.auto_pull = bool(auto_pull)
+        self.reuse_containers = bool(reuse_containers)
+        self._ready_containers: set[str] = set()
+
+    def _base_cmd(self, *, quiet: bool = False) -> list[str]:
+        cmd = [self.udocker_bin]
+        if quiet:
+            cmd.append("--quiet")
+        if self.allow_root:
+            cmd.append("--allow-root")
+        return cmd
+
+    def _list_containers(self) -> str:
+        p = subprocess.run([*self._base_cmd(), "ps"], capture_output=True, text=True, errors="replace", timeout=30)
+        return p.stdout or ""
+
+    def _list_images(self) -> str:
+        p = subprocess.run([*self._base_cmd(), "images"], capture_output=True, text=True, errors="replace", timeout=30)
+        return p.stdout or ""
+
+    def _ensure_image(self, image: str) -> None:
+        if image in self._list_images():
+            return
+        if not self.auto_pull:
+            raise RuntimeError(f"udocker image missing locally: {image}")
+        pull = subprocess.run(
+            [*self._base_cmd(), "pull", image],
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=600,
+        )
+        if pull.returncode != 0:
+            raise RuntimeError(f"udocker pull failed for {image}: {(pull.stderr or pull.stdout)[:400]}")
+
+    def _container_exists(self, cname: str) -> bool:
+        for line in self._list_containers().splitlines():
+            if f"'{cname}'" in line or f'"{cname}"' in line or cname in line.split():
+                return True
+        return False
+
+    def _ensure_container(self, image: str, cname: str) -> None:
+        if cname in self._ready_containers:
+            return
+        if self.reuse_containers and self._container_exists(cname):
+            self._ready_containers.add(cname)
+            return
+        self._ensure_image(image)
+        if not self.reuse_containers:
+            subprocess.run([*self._base_cmd(quiet=True), "rm", cname], capture_output=True, text=True, timeout=60)
+        cr = subprocess.run(
+            [*self._base_cmd(quiet=True), "create", f"--name={cname}", image],
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=300,
+        )
+        if cr.returncode != 0:
+            raise RuntimeError(f"udocker create failed for {image}: {(cr.stderr or cr.stdout)[:400]}")
+        if self.execmode:
+            st = subprocess.run(
+                [*self._base_cmd(quiet=True), "setup", f"--execmode={self.execmode}", cname],
+                capture_output=True,
+                text=True,
+                errors="replace",
+                timeout=60,
+            )
+            if st.returncode != 0:
+                raise RuntimeError(f"udocker setup --execmode={self.execmode} failed: {(st.stderr or st.stdout)[:400]}")
+        self._ready_containers.add(cname)
+
+    def _spawn(self, instance_id: str, image: str, base_commit: str = "") -> _UdockerSession:
+        cname = _udocker_container_name(instance_id)
+        if not self.reuse_containers:
+            cname = f"{cname}_{int(time.time() * 1000) % 1000000}"
+        self._ensure_container(image, cname)
+        sess = _UdockerSession(
+            cname,
+            udocker_bin=self.udocker_bin,
+            allow_root=self.allow_root,
+            base_commit=base_commit,
+            remove_on_close=(not self.reuse_containers),
+        )
+        sess.reset_pristine()
+        return sess
+
+    def start_issue_container(self, issue: dict[str, Any]) -> ContainerSession:
+        iid = str(issue["instance_id"])
+        image = issue.get("docker_image") or swebench_image_name(iid, self.image_prefix)
+        return self._spawn(iid, image, base_commit=str(issue.get("base_commit") or ""))
+
+    def _copy_and_apply(self, sess: _UdockerSession, patch_text: str, remote_path: str) -> tuple[bool, str]:
+        text = patch_text if patch_text.endswith("\n") else (patch_text + "\n")
+        with tempfile.TemporaryDirectory(prefix="mk_udocker_patch_") as tmpd:
+            patch_file = Path(tmpd) / "patch.diff"
+            patch_file.write_text(text, encoding="utf-8", newline="\n")
+            rc_cp, out_cp = sess.exec_bash(
+                f"cp /mk_patch_io/patch.diff {shlex.quote(remote_path)}",
+                timeout_s=30,
+                volumes=[f"{tmpd}:/mk_patch_io"],
+            )
+            if rc_cp != 0:
+                return False, f"udocker patch copy failed: {out_cp}"
+        rc, out = sess.exec_bash(f"git apply -v {shlex.quote(remote_path)}", timeout_s=60)
+        if rc != 0:
+            rc, out = sess.exec_bash(f"git apply --reject --whitespace=fix {shlex.quote(remote_path)}", timeout_s=60)
+        return rc == 0, out
+
+    def evaluate_patch(self, issue: dict[str, Any], patch: str) -> dict[str, Any]:
+        repo = str(issue.get("repo") or "")
+        test_patch = str(issue.get("test_patch") or "")
+        f2p = _sanitize_test_targets(repo, list(issue.get("FAIL_TO_PASS") or []), test_patch)
+        p2p = _sanitize_test_targets(repo, list(issue.get("PASS_TO_PASS") or []), test_patch)
+        if not (patch or "").strip():
             return {
-                "resolved": resolved,
-                "patch_applied": True,
-                "f2p_passed": len(f2p) if f2p_ok else 0,
-                "f2p_total": len(f2p),
-                "p2p_passed": len(p2p) if (f2p_ok and p2p_ok) else 0,
-                "p2p_total": len(p2p),
-                "eval_log": (f"F2P_OK={f2p_ok}\n{f2p_log[-1000:]}\nP2P_OK={p2p_ok}\n{p2p_log[-600:]}").strip(),
+                "resolved": False, "patch_applied": False,
+                "f2p_passed": 0, "f2p_total": len(f2p),
+                "p2p_passed": 0, "p2p_total": len(p2p),
+                "eval_log": "empty patch",
             }
+        iid = str(issue["instance_id"])
+        image = issue.get("docker_image") or swebench_image_name(iid, self.image_prefix)
+        sess = self._spawn(iid, image, base_commit=str(issue.get("base_commit") or ""))
+        try:
+            return _evaluate_patch_on_session(sess, self._copy_and_apply, issue, patch, eval_timeout_s=self.eval_timeout_s)
         finally:
             sess.close()
 
@@ -353,9 +724,10 @@ class ControlledCodingWorker:
         model: Optional[str] = None,
         max_steps: int = 20,
         tool_timeout_s: int = 60,
-        max_tool_chars: int = 4000,
-        max_history_msgs: int = 26,
+        max_tool_chars: int = 6000,
+        max_history_msgs: int = 50,
         max_tokens_per_step: int = 1024,
+        reasoning_effort: Optional[str] = None,
     ):
         self.llm = llm
         self.executor = executor
@@ -365,6 +737,7 @@ class ControlledCodingWorker:
         self.max_tool_chars = int(max_tool_chars)
         self.max_history_msgs = int(max_history_msgs)
         self.max_tokens_per_step = int(max_tokens_per_step)
+        self.reasoning_effort = reasoning_effort
 
     def _clip(self, text: str) -> str:
         s = text or ""
@@ -445,16 +818,18 @@ class ControlledCodingWorker:
             for step in range(1, self.max_steps + 1):
                 n_steps = step
                 req_msgs = self._trim_history(msgs)
-                resp = self.llm.chat(
-                    req_msgs,
-                    model=self.model,
-                    max_tokens=self.max_tokens_per_step,
-                    temperature=0.0,
-                    tools=WORKER_TOOLS,
-                    tool_choice="auto",
-                    session_id=f"swebench-worker-{issue.get('instance_id', 'x')}",
-                    tag="swebench_worker_step",
-                )
+                chat_kw: dict[str, Any] = {
+                    "model": self.model,
+                    "max_tokens": self.max_tokens_per_step,
+                    "temperature": 0.0,
+                    "tools": WORKER_TOOLS,
+                    "tool_choice": "auto",
+                    "session_id": f"swebench-worker-{issue.get('instance_id', 'x')}",
+                    "tag": "swebench_worker_step",
+                }
+                if self.reasoning_effort is not None:
+                    chat_kw["reasoning_effort"] = self.reasoning_effort
+                resp = self.llm.chat(req_msgs, **chat_kw)
                 total_ptok += resp.prompt_tokens
                 total_ctok += resp.completion_tokens
                 if resp.content:
