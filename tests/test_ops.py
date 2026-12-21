@@ -26,6 +26,52 @@ def test_hard_literal_provenance_check():
     assert (not ok2) and ("99999" in miss2)
 
 
+def test_spoken_chinese_numeral_provenance_equivalence():
+    # Digit-by-digit Chinese readings (五四三二一 -> 54321, 八零八零 -> 8080, 二〇二六 -> 2026)
+    ok, miss = check_hard_literal_provenance("Service listens on port 54321.", ["服务端口是五四三二一。"])
+    assert ok and not miss
+    ok, miss = check_hard_literal_provenance("Service listens on port 8080.", ["服务监听八零八零端口。"])
+    assert ok and not miss
+    ok, miss = check_hard_literal_provenance("Event occurred in 2026.", ["活动在二〇二六年举办。"])
+    assert ok and not miss
+
+    # Spoken digit variants: 零/〇/洞 for 0 and 一/幺 for 1
+    ok, miss = check_hard_literal_provenance("Code is 1010.", ["编号幺洞幺洞。"])
+    assert ok and not miss
+
+    # Standard Chinese integer readings (两千零二十六 -> 2026, 五万四千三百二十一 -> 54321, 八千零八十 -> 8080)
+    ok, miss = check_hard_literal_provenance("Event occurred in 2026.", ["活动于两千零二十六年开始。"])
+    assert ok and not miss
+    ok, miss = check_hard_literal_provenance("Service listens on port 54321.", ["端口为五万四千三百二十一。"])
+    assert ok and not miss
+    ok, miss = check_hard_literal_provenance("Service listens on port 8080.", ["端口为八千零八十。"])
+    assert ok and not miss
+
+    # Genuinely fabricated digits are still rejected
+    ok, miss = check_hard_literal_provenance("Service listens on port 99999.", ["服务端口是五四三二一。"])
+    assert (not ok) and ("99999" in miss)
+    ok, miss = check_hard_literal_provenance("Service listens on port 99999.", ["端口为五万四千三百二十一。"])
+    assert (not ok) and ("99999" in miss)
+
+
+def test_sleep_style_uses_256_max_tokens():
+    st = _store()
+
+    def handler(msgs, kw):
+        if kw.get("tag") == "sleep_style":
+            return "User prefers concise technical answers."
+        if kw.get("schema_name") == "memkernel_sleep_ops":
+            return {"ops": []}
+        return "ok"
+
+    llm = MockLLMBackend(handler=handler)
+    sleeper = NightlyConsolidator(llm, OpsConfig(update_style_focus=True))
+    sleeper.sleep(st, day=1, recent_user_notes=["Please keep answers concise."])
+    style_calls = [c for c in llm.calls if c.get("tag") == "sleep_style"]
+    assert len(style_calls) == 1
+    assert style_calls[0]["max_tokens"] == 256
+
+
 def test_tool_channel_inherits_prior_user_context_and_locks_src_t():
     st = _store()
     captured = []

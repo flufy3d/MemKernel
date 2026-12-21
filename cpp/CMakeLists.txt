@@ -1,6 +1,8 @@
 cmake_minimum_required(VERSION 3.18)
 project(memkernel_cpp LANGUAGES C CXX)
 
+option(MK_BUILD_PYTHON "Build Python nanobind module" ON)
+
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_STANDARD 17)
@@ -156,6 +158,7 @@ set_target_properties(memkernel PROPERTIES
 add_executable(test_capi tests/test_capi.c)
 target_link_libraries(test_capi PRIVATE memkernel)
 if(WIN32)
+    target_link_libraries(test_capi PRIVATE ws2_32)
     target_compile_definitions(test_capi PRIVATE _CRT_SECURE_NO_WARNINGS)
     if(MSVC)
         target_compile_options(test_capi PRIVATE /utf-8 /W4 /WX)
@@ -174,50 +177,52 @@ set_target_properties(test_capi PROPERTIES
 )
 
 # Python nanobind module (`memkernel._native`)
-find_package(Python 3.10 COMPONENTS Interpreter Development.Module REQUIRED)
-execute_process(
-    COMMAND "${Python_EXECUTABLE}" -m nanobind --cmake_dir
-    OUTPUT_STRIP_TRAILING_WHITESPACE
-    OUTPUT_VARIABLE NB_DIR
-    RESULT_VARIABLE NB_RC
-)
-if(NOT NB_RC EQUAL 0)
-    message(FATAL_ERROR "nanobind not found for ${Python_EXECUTABLE}")
-endif()
-list(APPEND CMAKE_PREFIX_PATH "${NB_DIR}")
-find_package(nanobind CONFIG REQUIRED)
+if(MK_BUILD_PYTHON)
+    find_package(Python 3.10 COMPONENTS Interpreter Development.Module REQUIRED)
+    execute_process(
+        COMMAND "${Python_EXECUTABLE}" -m nanobind --cmake_dir
+        OUTPUT_STRIP_TRAILING_WHITESPACE
+        OUTPUT_VARIABLE NB_DIR
+        RESULT_VARIABLE NB_RC
+    )
+    if(NOT NB_RC EQUAL 0)
+        message(FATAL_ERROR "nanobind not found for ${Python_EXECUTABLE}")
+    endif()
+    list(APPEND CMAKE_PREFIX_PATH "${NB_DIR}")
+    find_package(nanobind CONFIG REQUIRED)
 
-nanobind_add_module(_native
-    bindings/py_memkernel.cpp
-    $<TARGET_OBJECTS:memkernel_core>
-)
-target_include_directories(_native PRIVATE
-    "${CMAKE_CURRENT_SOURCE_DIR}/../include"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src"
-    "${LLAMA_CPP_DIR}/include"
-    "${LLAMA_CPP_DIR}/ggml/include"
-    "${LLAMA_CPP_DIR}/vendor"
-)
-target_link_libraries(_native PRIVATE
-    "${LLAMA_LIB}"
-    "${GGML_LIB}"
-    "${GGML_BASE_LIB}"
-    ${MK_SYS_LIBS}
-)
-if(MSVC)
-    target_compile_options(_native PRIVATE /utf-8 /bigobj /W3)
-    target_compile_definitions(_native PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
-else()
-    target_compile_options(_native PRIVATE -Wall -Wextra -Wno-unused-parameter)
+    nanobind_add_module(_native
+        bindings/py_memkernel.cpp
+        $<TARGET_OBJECTS:memkernel_core>
+    )
+    target_include_directories(_native PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/../include"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src"
+        "${LLAMA_CPP_DIR}/include"
+        "${LLAMA_CPP_DIR}/ggml/include"
+        "${LLAMA_CPP_DIR}/vendor"
+    )
+    target_link_libraries(_native PRIVATE
+        "${LLAMA_LIB}"
+        "${GGML_LIB}"
+        "${GGML_BASE_LIB}"
+        ${MK_SYS_LIBS}
+    )
+    if(MSVC)
+        target_compile_options(_native PRIVATE /utf-8 /bigobj /W3)
+        target_compile_definitions(_native PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+    else()
+        target_compile_options(_native PRIVATE -Wall -Wextra -Wno-unused-parameter)
+        set_target_properties(_native PROPERTIES
+            BUILD_RPATH "$ORIGIN:${LLAMA_BIN_DIR}:${CMAKE_CURRENT_BINARY_DIR}"
+            INSTALL_RPATH "$ORIGIN:${LLAMA_BIN_DIR}"
+        )
+    endif()
+    set(_PY_OUT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../memkernel")
     set_target_properties(_native PROPERTIES
-        BUILD_RPATH "$ORIGIN:${LLAMA_BIN_DIR}:${CMAKE_CURRENT_BINARY_DIR}"
-        INSTALL_RPATH "$ORIGIN:${LLAMA_BIN_DIR}"
+        LIBRARY_OUTPUT_DIRECTORY "${_PY_OUT_DIR}"
+        LIBRARY_OUTPUT_DIRECTORY_RELEASE "${_PY_OUT_DIR}"
+        RUNTIME_OUTPUT_DIRECTORY "${_PY_OUT_DIR}"
+        RUNTIME_OUTPUT_DIRECTORY_RELEASE "${_PY_OUT_DIR}"
     )
 endif()
-set(_PY_OUT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../memkernel")
-set_target_properties(_native PROPERTIES
-    LIBRARY_OUTPUT_DIRECTORY "${_PY_OUT_DIR}"
-    LIBRARY_OUTPUT_DIRECTORY_RELEASE "${_PY_OUT_DIR}"
-    RUNTIME_OUTPUT_DIRECTORY "${_PY_OUT_DIR}"
-    RUNTIME_OUTPUT_DIRECTORY_RELEASE "${_PY_OUT_DIR}"
-)

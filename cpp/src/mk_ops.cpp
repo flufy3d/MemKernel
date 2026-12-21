@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <unordered_set>
 
 namespace mk {
@@ -335,6 +336,174 @@ std::vector<std::string> distinctive_words(const std::string & text) {
     return out;
 }
 
+// ---------------------------------------------------------------- Chinese spoken-numeral provenance helpers (zero regex)
+std::vector<std::string> split_utf8_cps(const std::string & s) {
+    std::vector<std::string> out;
+    out.reserve(s.size());
+    size_t i = 0, n = s.size();
+    while (i < n) {
+        unsigned char c = static_cast<unsigned char>(s[i]);
+        size_t len = 1;
+        if ((c & 0x80u) == 0) len = 1;
+        else if ((c & 0xE0u) == 0xC0u) len = 2;
+        else if ((c & 0xF0u) == 0xE0u) len = 3;
+        else if ((c & 0xF8u) == 0xF0u) len = 4;
+        if (i + len > n) len = 1;
+        out.push_back(s.substr(i, len));
+        i += len;
+    }
+    return out;
+}
+
+int cp_equiv_class(const std::string & cp) {
+    if (cp == "零" || cp == "〇" || cp == "洞") return 1;
+    if (cp == "一" || cp == "幺") return 2;
+    if (cp == "二" || cp == "两") return 3;
+    return 0;
+}
+
+bool cp_equiv_match(const std::string & gen, const std::string & src) {
+    if (gen == src) return true;
+    const int g = cp_equiv_class(gen);
+    return g != 0 && g == cp_equiv_class(src);
+}
+
+bool contains_cp_variant(const std::vector<std::string> & hay_cps, const std::vector<std::string> & needle_cps) {
+    if (needle_cps.empty() || needle_cps.size() > hay_cps.size()) return false;
+    for (size_t start = 0; start + needle_cps.size() <= hay_cps.size(); ++start) {
+        bool ok = true;
+        for (size_t k = 0; k < needle_cps.size(); ++k) {
+            if (!cp_equiv_match(needle_cps[k], hay_cps[start + k])) {
+                ok = false;
+                break;
+            }
+        }
+        if (ok) return true;
+    }
+    return false;
+}
+
+const std::vector<std::string> & spoken_digit_variants(char digit) {
+    static const std::vector<std::vector<std::string>> k = {
+        {"零", "〇", "洞"},
+        {"一", "幺"},
+        {"二", "两"},
+        {"三"},
+        {"四"},
+        {"五"},
+        {"六"},
+        {"七"},
+        {"八"},
+        {"九"},
+    };
+    return k[static_cast<size_t>(digit - '0')];
+}
+
+bool spoken_digit_sequence_in_source(const std::string & digits, const std::vector<std::string> & hay_cps) {
+    const size_t L = digits.size();
+    if (L == 0 || L > hay_cps.size()) return false;
+    for (size_t start = 0; start + L <= hay_cps.size(); ++start) {
+        bool ok = true;
+        for (size_t k = 0; k < L; ++k) {
+            const auto & variants = spoken_digit_variants(digits[k]);
+            bool matched = false;
+            for (const auto & v : variants) {
+                if (v == hay_cps[start + k]) {
+                    matched = true;
+                    break;
+                }
+            }
+            if (!matched) {
+                ok = false;
+                break;
+            }
+        }
+        if (ok) return true;
+    }
+    return false;
+}
+
+std::string chinese_group_reading(int g, bool standalone) {
+    static const char * const kDigits[] = {"零", "一", "二", "三", "四", "五", "六", "七", "八", "九"};
+    std::string out;
+    const int th = g / 1000;
+    const int h = (g / 100) % 10;
+    const int t = (g / 10) % 10;
+    const int o = g % 10;
+    bool pending_zero = false;
+    if (th > 0) {
+        out += kDigits[th];
+        out += "千";
+    }
+    if (h > 0) {
+        out += kDigits[h];
+        out += "百";
+    } else if (th > 0 && (t > 0 || o > 0)) {
+        pending_zero = true;
+    }
+    if (t > 0) {
+        if (pending_zero) {
+            out += "零";
+            pending_zero = false;
+        }
+        if (t == 1 && th == 0 && h == 0 && standalone) {
+            out += "十";
+        } else {
+            out += kDigits[t];
+            out += "十";
+        }
+    } else if ((th > 0 || h > 0) && o > 0) {
+        pending_zero = true;
+    }
+    if (o > 0) {
+        if (pending_zero) out += "零";
+        out += kDigits[o];
+    }
+    return out;
+}
+
+std::string chinese_integer_reading(uint64_t n) {
+    if (n == 0) return "零";
+    static const char * const kGroupUnits[] = {"", "万", "亿", "万亿"};
+    int groups[4] = {0, 0, 0, 0};
+    uint64_t tmp = n;
+    for (int i = 0; i < 4; ++i) {
+        groups[i] = static_cast<int>(tmp % 10000ULL);
+        tmp /= 10000ULL;
+    }
+    if (tmp != 0) return "";
+    std::string out;
+    bool any = false;
+    bool need_zero = false;
+    for (int i = 3; i >= 0; --i) {
+        const int g = groups[i];
+        if (g == 0) {
+            if (any) need_zero = true;
+            continue;
+        }
+        if (any && (need_zero || g < 1000)) out += "零";
+        out += chinese_group_reading(g, !any);
+        out += kGroupUnits[i];
+        any = true;
+        need_zero = false;
+    }
+    return out;
+}
+
+bool spoken_number_in_source(const std::string & digits, const std::vector<std::string> & hay_cps) {
+    if (spoken_digit_sequence_in_source(digits, hay_cps)) return true;
+    if (digits.empty() || digits[0] == '0') return false;
+    uint64_t n = 0;
+    for (char ch : digits) {
+        const uint64_t d = static_cast<uint64_t>(ch - '0');
+        if (n > (UINT64_MAX - d) / 10ULL) return false;
+        n = n * 10ULL + d;
+    }
+    const std::string reading = chinese_integer_reading(n);
+    if (reading.empty()) return false;
+    return contains_cp_variant(hay_cps, split_utf8_cps(reading));
+}
+
 }  // namespace
 
 // ================================================================ Hard-literal provenance guard (calendar-anchor aware)
@@ -369,6 +538,21 @@ std::pair<bool, std::vector<std::string>> check_hard_literal_provenance(
         std::string low = to_lower_utf8(lit);
         if (hay.find(low) != std::string::npos || hay_norm.find(norm_key(low)) != std::string::npos) {
             continue;
+        }
+        // Accept pure ASCII digit strings (e.g. 54321, 8080, 2026) when the source speaks them
+        // in Chinese (digit-by-digit 五四三二一 / 八零八零 / 二〇二六 or standard integer 两千零二十六 / 一万...).
+        if (low.size() >= 3) {
+            bool pure_digits = true;
+            for (char ch : low) {
+                if (ch < '0' || ch > '9') {
+                    pure_digits = false;
+                    break;
+                }
+            }
+            if (pure_digits) {
+                const auto hay_cps = split_utf8_cps(hay);
+                if (spoken_number_in_source(low, hay_cps)) continue;
+            }
         }
         // Allow resolved relative calendar dates / years anchored within +/-5 years of a calendar year in source_texts
         int cal_year = 0;
@@ -1104,7 +1288,7 @@ SleepResult NightlyConsolidator::sleep(
             });
             ChatRequestOptions ro;
             ro.model = cfg_.model;
-            ro.max_tokens = 96;
+            ro.max_tokens = 256;
             ro.temperature = 0.0;
             ro.session_id = session_id;
             ro.tag = "sleep_style";

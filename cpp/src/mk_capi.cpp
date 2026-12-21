@@ -1030,6 +1030,75 @@ size_t mk_session_pending_queue(const mk_session_t * session) {
     return session->impl->pending_queue_size();
 }
 
+double mk_session_pressure(const mk_session_t * session) {
+    if (!session || !session->impl) {
+        set_error("null session");
+        return 0.0;
+    }
+    try {
+        clear_error();
+        return session->impl->store().pressure();
+    } catch (const std::exception & e) {
+        set_error(e.what());
+        return 0.0;
+    } catch (...) {
+        set_error("unknown error");
+        return 0.0;
+    }
+}
+
+mk_status_t mk_session_verify_invariants(const mk_session_t * session) {
+    if (!session || !session->impl) { set_error("null session"); return MK_ERR_INVALID_ARG; }
+    try {
+        clear_error();
+        session->impl->store().verify_invariants();
+        return MK_OK;
+    } catch (const std::exception & e) {
+        return translate_exception(e);
+    } catch (...) {
+        set_error("unknown error");
+        return MK_ERR_INTERNAL;
+    }
+}
+
+mk_status_t mk_session_flush(mk_session_t * session, bool include_window) {
+    if (!session || !session->impl) { set_error("null session"); return MK_ERR_INVALID_ARG; }
+    try {
+        clear_error();
+        session->impl->flush(include_window);
+        return MK_OK;
+    } catch (const std::exception & e) {
+        return translate_exception(e);
+    } catch (...) {
+        set_error("unknown error");
+        return MK_ERR_INTERNAL;
+    }
+}
+
+uint64_t mk_session_write_error_count(const mk_session_t * session) {
+    if (!session || !session->impl) return 0;
+    try {
+        return session->impl->write_error_count();
+    } catch (...) {
+        return 0;
+    }
+}
+
+mk_status_t mk_session_last_write_error(const mk_session_t * session, char ** out_msg) {
+    if (!session || !session->impl || !out_msg) { set_error("null argument"); return MK_ERR_INVALID_ARG; }
+    *out_msg = nullptr;
+    try {
+        clear_error();
+        *out_msg = dup_cstr(session->impl->last_write_error());
+        return *out_msg ? MK_OK : MK_ERR_INTERNAL;
+    } catch (const std::exception & e) {
+        return translate_exception(e);
+    } catch (...) {
+        set_error("unknown error");
+        return MK_ERR_INTERNAL;
+    }
+}
+
 mk_status_t mk_session_advance_day(mk_session_t * session, int32_t next_day, bool consolidate) {
     if (!session || !session->impl) { set_error("null session"); return MK_ERR_INVALID_ARG; }
     try {

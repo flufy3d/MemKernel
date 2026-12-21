@@ -37,6 +37,12 @@ cmake -S cpp -B build\win -G Ninja ^
   -DLLAMA_CPP_BUILD_DIR=..\llama.cpp\build-memkernel-win
 cmake --build build\win -j
 
+:: Pure C/C++ embedders without Python or nanobind:
+:: cmake -S cpp -B build\win-nopy -G Ninja -DCMAKE_BUILD_TYPE=Release ^
+::   -DMK_BUILD_PYTHON=OFF ^
+::   -DLLAMA_CPP_DIR=..\llama.cpp -DLLAMA_CPP_BUILD_DIR=..\llama.cpp\build-memkernel-win
+:: cmake --build build\win-nopy --target memkernel test_capi -j
+
 :: 3. Verify pure-C11 ABI test
 set PATH=%CD%\build\win;%CD%\..\llama.cpp\build-memkernel-win\bin;%CUDA_PATH%\bin;%CUDA_PATH%\bin\x64;%PATH%
 build\win\test_capi.exe
@@ -64,6 +70,9 @@ cmake -S cpp -B build/linux -G Ninja \
   -DLLAMA_CPP_DIR=../llama.cpp \
   -DLLAMA_CPP_BUILD_DIR=../llama.cpp/build-memkernel
 cmake --build build/linux -j
+
+# Pure C/C++ embedders can pass -DMK_BUILD_PYTHON=OFF to skip Python/nanobind entirely.
+# Default is ON; when OFF, only memkernel (shared library) and test_capi are built.
 
 # 3. Verify pure-C11 ABI test
 ./build/linux/test_capi
@@ -128,6 +137,11 @@ Initialize with `mk_model_provider_t prov = mk_model_provider_default();` and ch
   6. `mk_session_set_gpu_priority(sess, MK_GPU_PRIO_LOW | MK_GPU_PRIO_NORMAL | MK_GPU_PRIO_HIGH)` — sets CUDA stream priority via llama.cpp's per-context `llama_set_stream_priority` / `llama_get_stream_priority_range` API (cached per-priority CUDA streams, switched with an event without flushing CUDA graphs; no-op on CPU-only builds).
   7. `mk_session_set_cpu_affinity(sess, cpus, n_cpus, n_threads)` — pins worker, prefetch, and `llama.cpp` `ggml_threadpool` threads to the given CPU core mask (`SetThreadAffinityMask` on Windows, `pthread_setaffinity_np` on Linux).
 - **Lifecycle & Persistence**: `mk_session_drain()`, `mk_session_pending_queue()`, `mk_session_advance_day()`, `mk_session_end_day()`, `mk_session_end_session()`, `mk_session_save()`, `mk_session_load()`, `mk_session_snapshot_hash()`.
+- **Read-Only Inspection**: `double mk_session_pressure(const mk_session_t * session)` (returns `0.0` and sets `mk_last_error` when `session == NULL`; otherwise `session->store().pressure()`), and `mk_status_t mk_session_verify_invariants(const mk_session_t * session)` (validates Store invariants under the Store lock, returning `MK_OK` or `MK_ERR_INVARIANT`).
+- **Non-Day-Advancing Flush**: `mk_status_t mk_session_flush(mk_session_t * session, bool include_window)` enqueues a FIFO worker job that flushes pending writes and (when `include_window == true`) moves the recent turn window into the flush batch, **without** incrementing `cur_day` or triggering sleep consolidation, and blocks until the job completes. `mk_session_end_session()` retains its existing sleep/day-advance behavior.
+- **Background Write-Error Observability**: `uint64_t mk_session_write_error_count(const mk_session_t * session)` counts exceptions caught by the background worker; `mk_status_t mk_session_last_write_error(const mk_session_t * session, char ** out_msg)` returns the last error message as a UTF-8 string (free with `mk_string_free()`; empty string `""` when no error has occurred). `mk_session_save()` waits for the worker queue to become idle and saves a consistent store snapshot even if an earlier background write failed (it does not abort on a historical worker error), while `Session::drain()` / `mk_session_drain()` still return and clear that error.
+- **Reasoning-Capable Write-Path Models**: For models that support reasoning effort (e.g., OpenCode Go `deepseek-v4.1-flash`), set `mk_llm_config_t.reasoning_effort = "none"` so background extraction, tool, and sleep/style calls remain fast and produce clean JSON/plain-text outputs. Use `mk_session_config_t.reply_reasoning_effort` only when opting into reasoning for user-facing replies.
+- **Chinese Spoken-Numeral Provenance**: Hard-literal provenance checking accepts pure ASCII digit strings (`>= 3` digits, e.g. `54321`, `8080`, `2026`) when the source speaks them in Chinese, including digit-by-digit readings (`五四三二一`, `八零八零`, `二〇二六`, with `零`/`〇`/`洞` for `0` and `一`/`幺` for `1`) and standard integer readings (`一万...`, `两千零二十六`, `八千零八十`, etc.), while still rejecting fabricated digits such as `99999`.
 
 ---
 

@@ -11,9 +11,26 @@
 #  ifndef WIN32_LEAN_AND_MEAN
 #    define WIN32_LEAN_AND_MEAN
 #  endif
+#  include <winsock2.h>
+#  include <ws2tcpip.h>
 #  include <windows.h>
+#  define MK_CLOSE_SOCK closesocket
+#  define MK_SHUTDOWN_BOTH SD_BOTH
+typedef SOCKET mk_sock_t;
+typedef int mk_socklen_t;
 #else
 #  include <pthread.h>
+#  include <sys/socket.h>
+#  include <netinet/in.h>
+#  include <arpa/inet.h>
+#  include <unistd.h>
+#  define MK_CLOSE_SOCK close
+#  define MK_SHUTDOWN_BOTH SHUT_RDWR
+#  ifndef INVALID_SOCKET
+#    define INVALID_SOCKET (-1)
+#  endif
+typedef int mk_sock_t;
+typedef socklen_t mk_socklen_t;
 #endif
 
 #define CHECK(cond) do { \
@@ -70,7 +87,8 @@ static int cb_rerank(void * ud, const char * query, const char * const * docs, s
     (void)ud;
     (void)ins;
     for (size_t i = 0; i < n_docs; ++i) {
-        out_scores[i] = strstr(docs[i], "54321") ? 0.95f : (strstr(docs[i], query) ? 0.80f : 0.20f);
+        out_scores[i] = (strstr(docs[i], "54321") || strstr(docs[i], "54322"))
+            ? 0.95f : (strstr(docs[i], query) ? 0.80f : 0.20f);
     }
     return 0;
 }
@@ -100,6 +118,150 @@ static void * reader_thread(void * p) {
     return 0;
 #else
     return NULL;
+#endif
+}
+
+/* Minimal local OpenAI-compatible mock HTTP server for session flush tests */
+typedef struct mock_http_server {
+    mk_sock_t listen_fd;
+    int port;
+    int req_count;
+#ifdef _WIN32
+    HANDLE thread;
+#else
+    pthread_t thread;
+#endif
+} mock_http_server_t;
+
+static const char * mock_openai_body(int req_index) {
+    static char body[2048];
+    const char * fact = (req_index == 0)
+        ? "svc-flush listens on port 54321."
+        : "svc-flush listens on port 54322.";
+    snprintf(body, sizeof(body),
+        "{\"id\":\"mock\",\"model\":\"mock\",\"choices\":[{\"index\":0,"
+        "\"message\":{\"role\":\"assistant\",\"content\":\"{\\\"ops\\\":[{\\\"op\\\":\\\"ADD\\\",\\\"target_ids\\\":[],"
+        "\\\"src\\\":\\\"U\\\",\\\"owner\\\":\\\"user\\\",\\\"tier\\\":\\\"durable\\\",\\\"entities\\\":[\\\"svc-flush\\\"],"
+        "\\\"fact\\\":\\\"%s\\\",\\\"turn_indices\\\":[0]}]}\"},"
+        "\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":1,\"completion_tokens\":1}}",
+        fact);
+    return body;
+}
+
+static void mock_handle_client(mk_sock_t c, int req_index) {
+    char buf[8192];
+    size_t total = 0;
+    size_t header_end = 0;
+    size_t content_len = 0;
+    while (total + 1 < sizeof(buf)) {
+        int n = (int)recv(c, buf + total, (int)(sizeof(buf) - 1 - total), 0);
+        if (n <= 0) break;
+        total += (size_t)n;
+        buf[total] = '\0';
+        char * hdr = strstr(buf, "\r\n\r\n");
+        if (hdr != NULL) {
+            header_end = (size_t)(hdr - buf) + 4;
+            const char * cl = strstr(buf, "Content-Length:");
+            if (cl == NULL) cl = strstr(buf, "content-length:");
+            if (cl != NULL) content_len = (size_t)strtoul(cl + 15, NULL, 10);
+            if (total >= header_end + content_len) break;
+        }
+    }
+    const char * body = mock_openai_body(req_index);
+    char resp[3072];
+    int rlen = snprintf(resp, sizeof(resp),
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: %lu\r\nConnection: close\r\n\r\n%s",
+        (unsigned long)strlen(body), body);
+    if (rlen > 0) {
+        const char * p = resp;
+        size_t left = (size_t)rlen;
+        while (left > 0) {
+            int n = (int)send(c, p, (int)left, 0);
+            if (n <= 0) break;
+            p += n;
+            left -= (size_t)n;
+        }
+    }
+    MK_CLOSE_SOCK(c);
+}
+
+#ifdef _WIN32
+static DWORD WINAPI mock_http_loop(LPVOID p) {
+#else
+static void * mock_http_loop(void * p) {
+#endif
+    mock_http_server_t * srv = (mock_http_server_t *)p;
+    for (;;) {
+        mk_sock_t c = accept(srv->listen_fd, NULL, NULL);
+        if (c == INVALID_SOCKET) break;
+        mock_handle_client(c, srv->req_count);
+        srv->req_count += 1;
+    }
+#ifdef _WIN32
+    return 0;
+#else
+    return NULL;
+#endif
+}
+
+static int mock_http_start(mock_http_server_t * srv) {
+    memset(srv, 0, sizeof(*srv));
+#ifdef _WIN32
+    WSADATA wsa;
+    if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) return -1;
+#endif
+    srv->listen_fd = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (srv->listen_fd == INVALID_SOCKET) return -1;
+    int yes = 1;
+    if (setsockopt(srv->listen_fd, SOL_SOCKET, SO_REUSEADDR, (const char *)&yes, sizeof(yes)) != 0) {
+        MK_CLOSE_SOCK(srv->listen_fd);
+        return -1;
+    }
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    addr.sin_port = 0;
+    if (bind(srv->listen_fd, (const struct sockaddr *)&addr, (mk_socklen_t)sizeof(addr)) != 0) {
+        MK_CLOSE_SOCK(srv->listen_fd);
+        return -1;
+    }
+    if (listen(srv->listen_fd, 4) != 0) {
+        MK_CLOSE_SOCK(srv->listen_fd);
+        return -1;
+    }
+    mk_socklen_t alen = (mk_socklen_t)sizeof(addr);
+    if (getsockname(srv->listen_fd, (struct sockaddr *)&addr, &alen) != 0) {
+        MK_CLOSE_SOCK(srv->listen_fd);
+        return -1;
+    }
+    srv->port = (int)ntohs(addr.sin_port);
+#ifdef _WIN32
+    srv->thread = CreateThread(NULL, 0, mock_http_loop, srv, 0, NULL);
+    if (srv->thread == NULL) {
+        MK_CLOSE_SOCK(srv->listen_fd);
+        return -1;
+    }
+#else
+    if (pthread_create(&srv->thread, NULL, mock_http_loop, srv) != 0) {
+        MK_CLOSE_SOCK(srv->listen_fd);
+        return -1;
+    }
+#endif
+    return 0;
+}
+
+static void mock_http_stop(mock_http_server_t * srv) {
+    shutdown(srv->listen_fd, MK_SHUTDOWN_BOTH);
+    MK_CLOSE_SOCK(srv->listen_fd);
+#ifdef _WIN32
+    if (srv->thread != NULL) {
+        WaitForSingleObject(srv->thread, INFINITE);
+        CloseHandle(srv->thread);
+    }
+    WSACleanup();
+#else
+    pthread_join(srv->thread, NULL);
 #endif
 }
 
@@ -247,6 +409,148 @@ int main(void) {
     CHECK(mk_session_snapshot_hash(sess, shash) == MK_OK);
     CHECK(strlen(shash) == 64);
     mk_session_destroy(sess);
+
+    /* Improvement 1: session read-only inspection + NULL handling */
+    CHECK(mk_session_pressure(NULL) == 0.0);
+    CHECK(strlen(mk_last_error()) > 0);
+    CHECK(mk_session_verify_invariants(NULL) == MK_ERR_INVALID_ARG);
+    CHECK(mk_session_write_error_count(NULL) == 0);
+    {
+        char * nullmsg = NULL;
+        CHECK(mk_session_last_write_error(NULL, &nullmsg) == MK_ERR_INVALID_ARG);
+    }
+
+    /* Improvement 2: mk_session_flush(sess, true) flushes turns without advancing day */
+    {
+        mock_http_server_t msrv;
+        CHECK(mock_http_start(&msrv) == 0);
+        mk_llm_config_t mcfg = mk_llm_config_default();
+        char mock_url[128];
+        snprintf(mock_url, sizeof(mock_url), "http://127.0.0.1:%d/v1", msrv.port);
+        mcfg.base_url = mock_url;
+        mcfg.api_key = "test-key";
+        mcfg.use_cache = false;
+        mcfg.cache_dir = NULL;
+        mcfg.audit_path = NULL;
+        mcfg.max_retries = 0;
+        mcfg.enforce_go_billing = false;
+        mk_ops_config_t mops = mk_ops_config_default();
+        mops.evict_chunk = 1;
+        mops.update_style_focus = false;
+        mk_session_config_t mscfg = mk_session_config_default();
+        mscfg.window_k = 4;
+        mscfg.auto_sleep_enabled = false;
+        mk_session_t * msess = NULL;
+        CHECK(mk_session_create(&cfg, &prov, &mcfg, &mops, &mscfg, &msess) == MK_OK);
+        CHECK(msess != NULL);
+        double p0 = mk_session_pressure(msess);
+        CHECK(p0 >= 0.0 && p0 <= 1.0);
+        CHECK(mk_session_verify_invariants(msess) == MK_OK);
+        CHECK(mk_session_write_error_count(msess) == 0);
+        char * msg0 = NULL;
+        CHECK(mk_session_last_write_error(msess, &msg0) == MK_OK);
+        CHECK(msg0 != NULL && strcmp(msg0, "") == 0);
+        mk_string_free(msg0);
+
+        CHECK(mk_session_ingest_turn(msess, "svc-flush listens on port 54321.", "ok", NULL, 1, false) == MK_OK);
+        CHECK(mk_session_flush(msess, true) == MK_OK);
+        mk_read_result_t fres;
+        CHECK(mk_session_recall(msess, "svc-flush port 54321", false, 8, 256, &fres) == MK_OK);
+        int found1 = 0;
+        for (size_t i = 0; i < fres.n_hits; ++i) {
+            if (fres.hits[i].text != NULL && strstr(fres.hits[i].text, "54321") != NULL) {
+                CHECK(fres.hits[i].day == 1);
+                found1 = 1;
+            }
+        }
+        CHECK(found1 == 1);
+        mk_read_result_free(&fres);
+
+        /* Second flush must not increment day either: second turn is still written on day 1 */
+        CHECK(mk_session_ingest_turn(msess, "svc-flush second note on port 54322.", "ok", NULL, 0, false) == MK_OK);
+        CHECK(mk_session_flush(msess, true) == MK_OK);
+        CHECK(mk_session_recall(msess, "svc-flush port 54322", false, 8, 256, &fres) == MK_OK);
+        int found2 = 0;
+        for (size_t i = 0; i < fres.n_hits; ++i) {
+            if (fres.hits[i].text != NULL && strstr(fres.hits[i].text, "54322") != NULL) {
+                CHECK(fres.hits[i].day == 1);
+                found2 = 1;
+            }
+        }
+        CHECK(found2 == 1);
+        mk_read_result_free(&fres);
+
+        double p1 = mk_session_pressure(msess);
+        CHECK(p1 > 0.0 && p1 <= 1.0);
+        CHECK(mk_session_verify_invariants(msess) == MK_OK);
+        char sess_npz[512];
+#ifdef _WIN32
+        {
+            char tdir[MAX_PATH];
+            DWORD n = GetTempPathA((DWORD)sizeof(tdir), tdir);
+            CHECK(n > 0 && n < (DWORD)sizeof(tdir));
+            snprintf(sess_npz, sizeof(sess_npz), "%stest_capi_session_flush.npz", tdir);
+        }
+#else
+        snprintf(sess_npz, sizeof(sess_npz), "/tmp/test_capi_session_flush.npz");
+#endif
+        CHECK(mk_session_save(msess, sess_npz) == MK_OK);
+        remove(sess_npz);
+        mk_session_destroy(msess);
+        mock_http_stop(&msrv);
+    }
+
+    /* Improvement 3: background write-error observability & resilient save() */
+    {
+        mk_llm_config_t bad_lcfg = mk_llm_config_default();
+        bad_lcfg.base_url = "http://127.0.0.1:1/never";
+        bad_lcfg.api_key = "test-key";
+        bad_lcfg.use_cache = false;
+        bad_lcfg.cache_dir = NULL;
+        bad_lcfg.audit_path = NULL;
+        bad_lcfg.max_retries = 0;
+        bad_lcfg.enforce_go_billing = false;
+        mk_ops_config_t bad_ocfg = mk_ops_config_default();
+        bad_ocfg.evict_chunk = 1;
+        bad_ocfg.update_style_focus = false;
+        mk_session_config_t bad_scfg = mk_session_config_default();
+        bad_scfg.window_k = 1;
+        bad_scfg.auto_sleep_enabled = false;
+        mk_session_t * esess = NULL;
+        CHECK(mk_session_create(&cfg, &prov, &bad_lcfg, &bad_ocfg, &bad_scfg, &esess) == MK_OK);
+        CHECK(esess != NULL);
+        CHECK(mk_session_write_error_count(esess) == 0);
+        char * emsg = NULL;
+        CHECK(mk_session_last_write_error(esess, &emsg) == MK_OK);
+        CHECK(emsg != NULL && strcmp(emsg, "") == 0);
+        mk_string_free(emsg);
+        CHECK(mk_session_ingest_turn(esess, "svc-err first turn port 54321.", "ok", NULL, 1, false) == MK_OK);
+        CHECK(mk_session_ingest_turn(esess, "svc-err second turn port 54321.", "ok", NULL, 1, false) == MK_OK);
+        char err_npz[512];
+#ifdef _WIN32
+        {
+            char tdir[MAX_PATH];
+            DWORD n = GetTempPathA((DWORD)sizeof(tdir), tdir);
+            CHECK(n > 0 && n < (DWORD)sizeof(tdir));
+            snprintf(err_npz, sizeof(err_npz), "%stest_capi_session_err.npz", tdir);
+        }
+#else
+        snprintf(err_npz, sizeof(err_npz), "/tmp/test_capi_session_err.npz");
+#endif
+        /* save() waits for idle and succeeds even after a background write job failed */
+        CHECK(mk_session_save(esess, err_npz) == MK_OK);
+        CHECK(mk_session_write_error_count(esess) >= 1);
+        CHECK(mk_session_last_write_error(esess, &emsg) == MK_OK);
+        CHECK(emsg != NULL && strlen(emsg) > 0);
+        mk_string_free(emsg);
+        /* drain() still returns and clears the historical worker error */
+        CHECK(mk_session_drain(esess) != MK_OK);
+        CHECK(strlen(mk_last_error()) > 0);
+        CHECK(mk_session_drain(esess) == MK_OK);
+        CHECK(mk_session_verify_invariants(esess) == MK_OK);
+        remove(err_npz);
+        mk_session_destroy(esess);
+    }
 
     printf("test_capi: ALL C11 ABI & CONCURRENCY CHECKS PASSED (hash=%s)\n", h1);
     return 0;

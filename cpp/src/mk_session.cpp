@@ -76,6 +76,20 @@ Session::~Session() {
     }
 }
 
+void Session::record_write_error(const std::exception_ptr & eptr) {
+    std::string msg = "unknown error";
+    try {
+        if (eptr) std::rethrow_exception(eptr);
+    } catch (const std::exception & e) {
+        if (e.what() && e.what()[0] != '\0') msg = e.what();
+    } catch (...) {
+        msg = "unknown error";
+    }
+    write_error_count_.fetch_add(1, std::memory_order_relaxed);
+    std::lock_guard<std::mutex> lk(write_err_mu_);
+    last_write_error_ = std::move(msg);
+}
+
 void Session::worker_loop() {
     while (true) {
         Job job;
@@ -113,10 +127,22 @@ void Session::worker_loop() {
                     if (job.tool_prom) job.tool_prom->set_value(std::move(r));
                     break;
                 }
+                case JobKind::FLUSH: {
+                    if (job.flag1 && !recent_turns_.empty()) {
+                        pending_flush_.insert(pending_flush_.end(), recent_turns_.begin(), recent_turns_.end());
+                        recent_turns_.clear();
+                    }
+                    flush_pending_worker(true);
+                    if (job.flush_prom) job.flush_prom->set_value();
+                    break;
+                }
             }
         } catch (...) {
             auto eptr = std::current_exception();
-            if (job.sleep_prom) {
+            record_write_error(eptr);
+            if (job.flush_prom) {
+                job.flush_prom->set_exception(eptr);
+            } else if (job.sleep_prom) {
                 job.sleep_prom->set_exception(eptr);
             } else if (job.tool_prom) {
                 job.tool_prom->set_exception(eptr);
@@ -572,6 +598,34 @@ void Session::set_persona_prompt(const std::string & persona) {
     cfg_.persona_prompt = persona;
 }
 
+void Session::flush(bool include_window) {
+    if (include_window) {
+        std::lock_guard<std::mutex> lk(win_mu_);
+        display_recent_turns_.clear();
+    }
+    auto prom = std::make_shared<std::promise<void>>();
+    auto fut = prom->get_future();
+    Job j;
+    j.kind = JobKind::FLUSH;
+    j.flag1 = include_window;
+    j.flush_prom = prom;
+    {
+        std::lock_guard<std::mutex> lk(q_mu_);
+        queue_.push_back(std::move(j));
+    }
+    q_cv_.notify_one();
+    fut.get();
+}
+
+uint64_t Session::write_error_count() const {
+    return write_error_count_.load(std::memory_order_relaxed);
+}
+
+std::string Session::last_write_error() const {
+    std::lock_guard<std::mutex> lk(write_err_mu_);
+    return last_write_error_;
+}
+
 std::optional<SleepResult> Session::advance_day(std::optional<int32_t> next_day, bool consolidate) {
     {
         std::lock_guard<std::mutex> lk(win_mu_);
@@ -743,7 +797,12 @@ ChatResult Session::answer_probe(
 }
 
 void Session::save(const std::string & npz_path) {
-    drain();
+    // Wait for the worker queue to become idle without aborting on a historical worker_err_,
+    // so the store snapshot is consistent and save() remains resilient after earlier failed writes.
+    {
+        std::unique_lock<std::mutex> lk(q_mu_);
+        idle_cv_.wait(lk, [&]() { return queue_.empty() && !worker_busy_; });
+    }
     store_->save(npz_path);
 }
 

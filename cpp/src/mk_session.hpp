@@ -139,6 +139,15 @@ public:
     std::optional<SleepResult> last_auto_sleep() const;
     void set_persona_prompt(const std::string & persona);
 
+    // Flush pending writes without advancing the day or triggering sleep consolidation.
+    // When include_window is true, moves recent_turns_ into the flush batch as well.
+    // Blocks until the flush job completes on the background worker.
+    void flush(bool include_window = true);
+
+    // Background write-error observability.
+    uint64_t write_error_count() const;
+    std::string last_write_error() const;
+
     // Synchronous day / sleep / subagent operations (execute strictly in FIFO order via worker)
     std::optional<SleepResult> advance_day(std::optional<int32_t> next_day = std::nullopt, bool consolidate = false);
     SleepResult sleep_now(bool advance_day_after = true, bool flush_window = false);
@@ -176,6 +185,7 @@ private:
         SLEEP_NOW,
         END_DAY,
         INGEST_SUBAGENT_REPORT,
+        FLUSH,
     };
 
     struct Job {
@@ -184,10 +194,11 @@ private:
         std::string assistant;
         std::string tool;
         std::optional<int32_t> day;
-        bool flag1 = false;  // sleep_on_day_change / consolidate / advance_day_after
+        bool flag1 = false;  // sleep_on_day_change / consolidate / advance_day_after / include_window
         bool flag2 = false;  // flush_window
         std::shared_ptr<std::promise<std::optional<SleepResult>>> sleep_prom;
         std::shared_ptr<std::promise<ToolIngestResult>> tool_prom;
+        std::shared_ptr<std::promise<void>> flush_prom;
     };
 
     struct PrefetchReq {
@@ -208,6 +219,7 @@ private:
 
     void worker_loop();
     void prefetch_loop();
+    void record_write_error(const std::exception_ptr & eptr);
     RecallPackage run_recall_fresh(
         const std::string & q_clean,
         bool record_hits,
@@ -260,6 +272,11 @@ private:
     bool stop_ = false;
     std::exception_ptr worker_err_;
     std::thread worker_;
+
+    // Background write-error observability (updated whenever worker_loop catches an exception)
+    std::atomic<uint64_t> write_error_count_{0};
+    mutable std::mutex write_err_mu_;
+    std::string last_write_error_;
 
     // Real-time GPU pause gate & speculative prefetch worker (Stage 4)
     std::shared_ptr<GpuPauseGate> pause_gate_;

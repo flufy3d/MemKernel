@@ -480,6 +480,19 @@ MK_API mk_status_t mk_session_set_cpu_affinity(
 MK_API mk_status_t mk_session_drain(mk_session_t * session);
 MK_API size_t      mk_session_pending_queue(const mk_session_t * session);
 
+/* Read-only session inspection (thread-safe store queries). */
+MK_API double      mk_session_pressure(const mk_session_t * session);
+MK_API mk_status_t mk_session_verify_invariants(const mk_session_t * session);
+
+/* Flush pending writes without advancing the day or triggering sleep consolidation.
+ * When include_window is true, the recent turn window is also moved into the flush batch.
+ * Blocks until the flush job completes on the background worker. */
+MK_API mk_status_t mk_session_flush(mk_session_t * session, bool include_window);
+
+/* Background write-error observability. */
+MK_API uint64_t    mk_session_write_error_count(const mk_session_t * session);
+MK_API mk_status_t mk_session_last_write_error(const mk_session_t * session, char ** out_msg);
+
 MK_API mk_status_t mk_session_advance_day(mk_session_t * session, int32_t next_day, bool consolidate);
 MK_API mk_status_t mk_session_end_day(mk_session_t * session, int32_t next_day);
 MK_API mk_status_t mk_session_end_session(mk_session_t * session);
