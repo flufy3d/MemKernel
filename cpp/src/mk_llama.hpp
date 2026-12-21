@@ -160,6 +160,7 @@ public:
 private:
     void init_context(const LlamaBackendConfig & cfg);
     void clear_threadpool_locked();
+    void sync_stream_priority_locked();
     std::vector<int32_t> tokenize_for_embed(const std::string & text) const;
 
     LlamaBackendConfig cfg_;
@@ -170,6 +171,7 @@ private:
     ggml_threadpool * threadpool_ = nullptr;
     int32_t full_dim_ = kEmbedFullDim;
     int32_t eos_id_ = 151643;
+    int32_t applied_priority_level_ = 0;
     double load_ms_ = 0.0;
     mutable std::mutex mu_;
 };
@@ -206,6 +208,7 @@ public:
 private:
     void init_context(const LlamaBackendConfig & cfg);
     void clear_threadpool_locked();
+    void sync_stream_priority_locked();
     std::vector<int32_t> tokenize_raw(const std::string & text, bool parse_special) const;
     std::vector<float> score_shared_prefix(
         const std::vector<int32_t> & prefix_tokens,
@@ -231,6 +234,7 @@ private:
     std::vector<int32_t> suffix_ids_;
     int32_t chunk_size_ = 8;
     int32_t max_len_ = 1024;
+    int32_t applied_priority_level_ = 0;
     double load_ms_ = 0.0;
     mutable std::mutex mu_;
 };

@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <climits>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -194,16 +195,12 @@ struct ScopedGpuChunk {
 
 std::atomic<int32_t> g_gpu_priority_level{0};
 
-using CudaSetPrioFn = void (*)(int);
-using CudaGetPrioFn = int (*)(void);
 using TpNewFn = struct ggml_threadpool * (*)(struct ggml_threadpool_params *);
 using TpFreeFn = void (*)(struct ggml_threadpool *);
 
 #ifdef _WIN32
-constexpr const char * kGgmlCudaLib = "ggml-cuda.dll";
 constexpr const char * kGgmlCpuLib  = "ggml-cpu.dll";
 #else
-constexpr const char * kGgmlCudaLib = "libggml-cuda.so";
 constexpr const char * kGgmlCpuLib  = "libggml-cpu.so";
 #endif
 
@@ -259,23 +256,37 @@ void destroy_pinned_threadpool(struct ggml_threadpool * tp) {
     if (fn_free) fn_free(tp);
 }
 
+int32_t clamp_gpu_priority_level(int32_t priority_level) {
+    return (priority_level < 0) ? -1 : ((priority_level > 0) ? 1 : 0);
+}
+
+// Apply the MemKernel priority level (-1/0/+1) to one llama.cpp context using the
+// per-context hardware range API. The new llama.cpp stream-priority path caches one
+// CUDA stream per priority and swaps via an event (no CUDA graph flush).
+void apply_context_stream_priority(llama_context * ctx, int32_t priority_level) {
+    if (!ctx) return;
+    int32_t hw_prio = 0;
+    int32_t least = 0;
+    int32_t greatest = 0;
+    if (llama_get_stream_priority_range(ctx, &least, &greatest)) {
+        if (priority_level > 0) {
+            hw_prio = greatest;
+        } else if (priority_level < 0) {
+            hw_prio = least;
+        }
+    }
+    llama_set_stream_priority(ctx, hw_prio);
+}
+
 }  // namespace
 
 bool set_gpu_priority(int32_t priority_level) {
     ensure_llama_backend_init();
-    int32_t clamped = (priority_level < 0) ? -1 : ((priority_level > 0) ? 1 : 0);
-    g_gpu_priority_level.store(clamped, std::memory_order_relaxed);
-    auto fn = reinterpret_cast<CudaSetPrioFn>(resolve_sym_optional(kGgmlCudaLib, "ggml_backend_cuda_set_stream_priority"));
-    if (fn) {
-        fn(clamped);
-        return true;
-    }
-    return false;
+    g_gpu_priority_level.store(clamp_gpu_priority_level(priority_level), std::memory_order_relaxed);
+    return llama_supports_gpu_offload();
 }
 
 int32_t get_gpu_priority() {
-    auto fn = reinterpret_cast<CudaGetPrioFn>(resolve_sym_optional(kGgmlCudaLib, "ggml_backend_cuda_get_stream_priority"));
-    if (fn) return fn();
     return g_gpu_priority_level.load(std::memory_order_relaxed);
 }
 
@@ -449,6 +460,9 @@ std::string LlamaTokenizer::decode(const int32_t * ids, size_t n_ids, bool remov
     std::string out(static_cast<size_t>(cap), '\0');
     int32_t n = llama_detokenize(vocab_, ids, static_cast<int32_t>(n_ids),
                                  out.data(), cap, remove_special, /*unparse_special=*/false);
+    if (n == INT32_MIN) {
+        throw std::runtime_error("llama_detokenize overflow");
+    }
     if (n < 0) {
         cap = -n + 1;
         out.resize(static_cast<size_t>(cap));
@@ -519,6 +533,8 @@ void LlamaEmbedder::init_context(const LlamaBackendConfig & cfg) {
         throw std::runtime_error("LlamaEmbedder: failed to create llama_context");
     }
     batch_ = llama_batch_ext_init(ctx_);
+    applied_priority_level_ = g_gpu_priority_level.load(std::memory_order_relaxed);
+    apply_context_stream_priority(ctx_, applied_priority_level_);
     full_dim_ = llama_model_n_embd_out(model_);
     const llama_vocab * v = llama_model_get_vocab(model_);
     if (llama_vocab_get_add_eos(v)) {
@@ -534,6 +550,13 @@ void LlamaEmbedder::clear_threadpool_locked() {
         destroy_pinned_threadpool(threadpool_);
         threadpool_ = nullptr;
     }
+}
+
+void LlamaEmbedder::sync_stream_priority_locked() {
+    const int32_t level = g_gpu_priority_level.load(std::memory_order_relaxed);
+    if (level == applied_priority_level_) return;
+    apply_context_stream_priority(ctx_, level);
+    applied_priority_level_ = level;
 }
 
 LlamaEmbedder::~LlamaEmbedder() {
@@ -604,6 +627,7 @@ std::vector<float> LlamaEmbedder::embed_full(
 ) {
     if (texts.empty()) return {};
     std::lock_guard<std::mutex> lk(mu_);
+    sync_stream_priority_locked();
 
     std::vector<std::vector<int32_t>> seqs;
     seqs.reserve(texts.size());
@@ -779,6 +803,8 @@ void LlamaReranker::init_context(const LlamaBackendConfig & cfg) {
         throw std::runtime_error("LlamaReranker: failed to create llama_context");
     }
     batch_ = llama_batch_ext_init(ctx_);
+    applied_priority_level_ = g_gpu_priority_level.load(std::memory_order_relaxed);
+    apply_context_stream_priority(ctx_, applied_priority_level_);
 
     prefix_ids_ = tokenize_raw(kRerankPrefix, /*parse_special=*/true);
     suffix_ids_ = tokenize_raw(kRerankSuffix, /*parse_special=*/true);
@@ -790,6 +816,13 @@ void LlamaReranker::clear_threadpool_locked() {
         destroy_pinned_threadpool(threadpool_);
         threadpool_ = nullptr;
     }
+}
+
+void LlamaReranker::sync_stream_priority_locked() {
+    const int32_t level = g_gpu_priority_level.load(std::memory_order_relaxed);
+    if (level == applied_priority_level_) return;
+    apply_context_stream_priority(ctx_, level);
+    applied_priority_level_ = level;
 }
 
 LlamaReranker::~LlamaReranker() {
@@ -999,6 +1032,7 @@ std::vector<float> LlamaReranker::score(
 ) {
     if (docs.empty()) return {};
     std::lock_guard<std::mutex> lk(mu_);
+    sync_stream_priority_locked();
 
     // Mirror memkernel/embed.py:_shared_tails exact BPE boundary check
     auto head_ids = tokenize_raw(rerank_head_str(instruction, query), /*parse_special=*/false);
