@@ -552,6 +552,88 @@ int main(void) {
         mk_session_destroy(esess);
     }
 
+    /* Improvement 4: zero-blind-spot mk_session_get_recent_turns (U/A/T separated) */
+    {
+        mock_http_server_t rsrv;
+        CHECK(mock_http_start(&rsrv) == 0);
+        char rurl[128];
+        snprintf(rurl, sizeof(rurl), "http://127.0.0.1:%d", rsrv.port);
+
+        mk_llm_config_t rlcfg = mk_llm_config_default();
+        rlcfg.base_url = rurl;
+        rlcfg.api_key = "mock-key";
+        rlcfg.use_cache = false;
+        rlcfg.cache_dir = NULL;
+        rlcfg.audit_path = NULL;
+        rlcfg.enforce_go_billing = false;
+
+        mk_ops_config_t rocfg = mk_ops_config_default();
+        rocfg.evict_chunk = 3;
+        rocfg.update_style_focus = false;
+
+        mk_session_config_t rscfg = mk_session_config_default();
+        rscfg.window_k = 2;
+        rscfg.auto_sleep_enabled = false;
+
+        mk_session_t * rsess = NULL;
+        CHECK(mk_session_create(&cfg, &prov, &rlcfg, &rocfg, &rscfg, &rsess) == MK_OK);
+        CHECK(rsess != NULL);
+
+        /* NULL argument check */
+        mk_recent_turn_t * rturns = NULL;
+        size_t rn = 99;
+        CHECK(mk_session_get_recent_turns(NULL, &rturns, &rn) == MK_ERR_INVALID_ARG);
+        CHECK(mk_session_get_recent_turns(rsess, &rturns, &rn) == MK_OK);
+        CHECK(rturns == NULL && rn == 0);
+
+        /* Push 4 turns with window_k=2, evict_chunk=3:
+         * turns 1..2 are evicted into pending_flush_ (not yet committed to Store because 2 < 3),
+         * turns 3..4 are in recent_turns_. ALL 4 must remain visible (zero blind spot). */
+        CHECK(mk_session_ingest_turn(rsess, "turn 1 favorite color red", "got red", "play_music: Jay Chou", 1, false) == MK_OK);
+        CHECK(mk_session_ingest_turn(rsess, "turn 2 city budapest", "got city", NULL, 1, false) == MK_OK);
+        CHECK(mk_session_ingest_turn(rsess, "turn 3 pet orange cat", "cute cat", NULL, 1, false) == MK_OK);
+        CHECK(mk_session_ingest_turn(rsess, "turn 4 drink latte", "nice latte", NULL, 1, false) == MK_OK);
+        CHECK(mk_session_drain(rsess) == MK_OK);
+
+        CHECK(mk_session_get_recent_turns(rsess, &rturns, &rn) == MK_OK);
+        CHECK(rn == 4);
+        CHECK(rturns != NULL);
+        CHECK(rturns[0].day == 1);
+        CHECK(strcmp(rturns[0].user, "turn 1 favorite color red") == 0);
+        CHECK(strcmp(rturns[0].assistant, "got red") == 0);
+        CHECK(strcmp(rturns[0].tool, "play_music: Jay Chou") == 0);
+        CHECK(strcmp(rturns[3].user, "turn 4 drink latte") == 0);
+        CHECK(strcmp(rturns[3].tool, "") == 0);
+        mk_recent_turns_free(rturns, rn);
+
+        /* Turn 5 evicts turn 3 into pending_flush_ -> hits evict_chunk=3 -> commits turns 1..3 to Store.
+         * Live window now trims turns 1..3 and keeps only recent window_k=2 turns (4 and 5). */
+        CHECK(mk_session_ingest_turn(rsess, "turn 5 trigger batch", "batch ok", NULL, 1, false) == MK_OK);
+        CHECK(mk_session_drain(rsess) == MK_OK);
+
+        CHECK(mk_session_get_recent_turns(rsess, &rturns, &rn) == MK_OK);
+        CHECK(rn == 2);
+        CHECK(strcmp(rturns[0].user, "turn 4 drink latte") == 0);
+        CHECK(strcmp(rturns[1].user, "turn 5 trigger batch") == 0);
+        mk_recent_turns_free(rturns, rn);
+
+        /* flush(include_window=true) commits remaining turns 4..5 to Store and empties live window. */
+        CHECK(mk_session_flush(rsess, true) == MK_OK);
+        CHECK(mk_session_get_recent_turns(rsess, &rturns, &rn) == MK_OK);
+        CHECK(rn == 0 && rturns == NULL);
+
+        /* sleep_now(advance_day_after=false, flush_window=true) consolidates without error or day shift */
+        CHECK(mk_session_sleep_now(NULL, false, true) == MK_ERR_INVALID_ARG);
+        CHECK(mk_session_ingest_turn(rsess, "turn 6 before sleep", "goodnight", NULL, 1, false) == MK_OK);
+        CHECK(mk_session_sleep_now(rsess, false, true) == MK_OK);
+        CHECK(mk_session_get_recent_turns(rsess, &rturns, &rn) == MK_OK);
+        CHECK(rn == 0 && rturns == NULL);
+        CHECK(mk_session_verify_invariants(rsess) == MK_OK);
+
+        mk_session_destroy(rsess);
+        mock_http_stop(&rsrv);
+    }
+
     printf("test_capi: ALL C11 ABI & CONCURRENCY CHECKS PASSED (hash=%s)\n", h1);
     return 0;
 }

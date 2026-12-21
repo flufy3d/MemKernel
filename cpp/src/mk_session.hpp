@@ -130,6 +130,9 @@ public:
         bool sleep_on_day_change = true
     );
 
+    // Snapshot of live recent turns (sliding window + any evicted turns not yet committed to Store).
+    std::vector<Turn> recent_turns() const;
+
     // Wait until all queued background writes & sleeps have finished (throws last worker error if any).
     void drain();
     size_t pending_queue_size() const;
@@ -194,6 +197,7 @@ private:
         std::string assistant;
         std::string tool;
         std::optional<int32_t> day;
+        uint64_t live_seq = 0;
         bool flag1 = false;  // sleep_on_day_change / consolidate / advance_day_after / include_window
         bool flag2 = false;  // flush_window
         std::shared_ptr<std::promise<std::optional<SleepResult>>> sleep_prom;
@@ -232,10 +236,12 @@ private:
     SleepResult exec_sleep_now(bool advance_day_after, bool flush_window);
     SleepResult exec_end_day(std::optional<int32_t> next_day);
     ToolIngestResult exec_ingest_subagent(const std::string & task, const std::string & report, std::optional<int32_t> day);
-    void flush_pending_worker(bool force);
+    void flush_pending_worker(bool force, bool clear_window = false);
     bool should_auto_sleep_worker() const;
     void maybe_auto_sleep_worker();
-    void push_turn_worker(const Turn & t);
+    void push_turn_worker(const Turn & t, uint64_t live_seq);
+    void trim_live_turns_locked();
+    void mark_flushed_through(uint64_t max_seq, bool clear_window);
 
     std::shared_ptr<Store> store_;
     std::shared_ptr<LLMClient> llm_;
@@ -244,9 +250,16 @@ private:
     MicroBatchUpdater updater_;
     NightlyConsolidator sleeper_;
 
-    // Immediate sliding-window mirror for non-blocking chat() / build_messages()
+    // Immediate zero-blind-spot live window mirror for non-blocking recall/build_messages:
+    // holds recent window_k turns PLUS any evicted turns still awaiting/undergoing Store commit.
+    struct LiveTurn {
+        uint64_t seq = 0;
+        Turn turn;
+    };
     mutable std::mutex win_mu_;
-    std::vector<Turn> display_recent_turns_;
+    std::deque<LiveTurn> live_turns_;
+    uint64_t next_live_seq_ = 1;
+    uint64_t flushed_through_seq_ = 0;
 
     // Worker-owned deterministic write-pipeline state (accessed exclusively by worker thread!)
     int32_t cur_day_ = 1;
@@ -259,7 +272,9 @@ private:
     std::optional<SleepResult> last_auto_sleep_;
     double last_activity_s_ = 0.0;
     std::vector<Turn> recent_turns_;
+    std::vector<uint64_t> recent_seqs_;
     std::vector<Turn> pending_flush_;
+    std::vector<uint64_t> pending_seqs_;
     std::vector<Turn> prev_flushed_;
     std::vector<std::string> recent_user_notes_;
 

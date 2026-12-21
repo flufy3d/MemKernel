@@ -484,6 +484,24 @@ MK_API size_t      mk_session_pending_queue(const mk_session_t * session);
 MK_API double      mk_session_pressure(const mk_session_t * session);
 MK_API mk_status_t mk_session_verify_invariants(const mk_session_t * session);
 
+/* Snapshot of live recent turns held in MemKernel's sliding window plus any evicted
+ * turns that have not yet finished committing into the persistent Store.
+ * Preserves U / A / T channel separation (`user`, `assistant`, `tool` are always
+ * non-NULL NUL-terminated UTF-8 strings; empty when unused). Free with mk_recent_turns_free(). */
+typedef struct mk_recent_turn {
+    int32_t day;
+    char *  user;
+    char *  assistant;
+    char *  tool;
+} mk_recent_turn_t;
+
+MK_API mk_status_t mk_session_get_recent_turns(
+    const mk_session_t * session,
+    mk_recent_turn_t ** out_turns,
+    size_t * out_n_turns
+);
+MK_API void mk_recent_turns_free(mk_recent_turn_t * turns, size_t n_turns);
+
 /* Flush pending writes without advancing the day or triggering sleep consolidation.
  * When include_window is true, the recent turn window is also moved into the flush batch.
  * Blocks until the flush job completes on the background worker. */
@@ -494,6 +512,7 @@ MK_API uint64_t    mk_session_write_error_count(const mk_session_t * session);
 MK_API mk_status_t mk_session_last_write_error(const mk_session_t * session, char ** out_msg);
 
 MK_API mk_status_t mk_session_advance_day(mk_session_t * session, int32_t next_day, bool consolidate);
+MK_API mk_status_t mk_session_sleep_now(mk_session_t * session, bool advance_day_after, bool flush_window);
 MK_API mk_status_t mk_session_end_day(mk_session_t * session, int32_t next_day);
 MK_API mk_status_t mk_session_end_session(mk_session_t * session);
 MK_API mk_status_t mk_session_save(mk_session_t * session, const char * npz_path);

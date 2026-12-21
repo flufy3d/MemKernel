@@ -131,8 +131,10 @@ void Session::worker_loop() {
                     if (job.flag1 && !recent_turns_.empty()) {
                         pending_flush_.insert(pending_flush_.end(), recent_turns_.begin(), recent_turns_.end());
                         recent_turns_.clear();
+                        pending_seqs_.insert(pending_seqs_.end(), recent_seqs_.begin(), recent_seqs_.end());
+                        recent_seqs_.clear();
                     }
-                    flush_pending_worker(true);
+                    flush_pending_worker(true, job.flag1);
                     if (job.flush_prom) job.flush_prom->set_value();
                     break;
                 }
@@ -160,14 +162,55 @@ void Session::worker_loop() {
     }
 }
 
-void Session::flush_pending_worker(bool force) {
-    if (pending_flush_.empty()) return;
+void Session::trim_live_turns_locked() {
+    const size_t keep_min = cfg_.window_k > 0 ? static_cast<size_t>(cfg_.window_k) : 0;
+    while (live_turns_.size() > keep_min && live_turns_.front().seq <= flushed_through_seq_) {
+        live_turns_.pop_front();
+    }
+    const size_t hard_cap = std::max<size_t>(
+        keep_min + static_cast<size_t>(std::max<int32_t>(1, ops_cfg_.evict_chunk)) * 2,
+        16
+    );
+    while (live_turns_.size() > hard_cap) {
+        live_turns_.pop_front();
+    }
+}
+
+void Session::mark_flushed_through(uint64_t max_seq, bool clear_window) {
+    std::lock_guard<std::mutex> lk(win_mu_);
+    if (max_seq > flushed_through_seq_) {
+        flushed_through_seq_ = max_seq;
+    }
+    if (clear_window) {
+        while (!live_turns_.empty() && live_turns_.front().seq <= flushed_through_seq_) {
+            live_turns_.pop_front();
+        }
+    } else {
+        trim_live_turns_locked();
+    }
+}
+
+void Session::flush_pending_worker(bool force, bool clear_window) {
+    if (pending_flush_.empty()) {
+        if (clear_window) {
+            mark_flushed_through(0, true);
+        }
+        return;
+    }
     const int32_t chunk = std::max<int32_t>(1, ops_cfg_.evict_chunk);
     if (!force && static_cast<int32_t>(pending_flush_.size()) < chunk) return;
 
     std::vector<Turn> batch = std::move(pending_flush_);
     pending_flush_.clear();
+    std::vector<uint64_t> batch_seqs = std::move(pending_seqs_);
+    pending_seqs_.clear();
+    uint64_t max_seq = 0;
+    for (uint64_t s : batch_seqs) {
+        if (s > max_seq) max_seq = s;
+    }
+
     updater_.process(*store_, batch, cfg_.session_id, prev_flushed_);
+    mark_flushed_through(max_seq, clear_window);
     if (batch.size() > 2) {
         prev_flushed_.assign(batch.end() - 2, batch.end());
     } else {
@@ -198,7 +241,7 @@ void Session::maybe_auto_sleep_worker() {
     }
 }
 
-void Session::push_turn_worker(const Turn & t) {
+void Session::push_turn_worker(const Turn & t, uint64_t live_seq) {
     turn_counter_ += 1;
     turn_counter_atomic_.store(turn_counter_);
     turns_since_sleep_ += 1;
@@ -211,13 +254,18 @@ void Session::push_turn_worker(const Turn & t) {
     }
     if (cfg_.window_k <= 0) {
         pending_flush_.push_back(t);
+        pending_seqs_.push_back(live_seq);
         flush_pending_worker(false);
     } else {
         recent_turns_.push_back(t);
+        recent_seqs_.push_back(live_seq);
         if (static_cast<int32_t>(recent_turns_.size()) > cfg_.window_k) {
             Turn evicted = std::move(recent_turns_.front());
             recent_turns_.erase(recent_turns_.begin());
+            uint64_t evicted_seq = recent_seqs_.front();
+            recent_seqs_.erase(recent_seqs_.begin());
             pending_flush_.push_back(std::move(evicted));
+            pending_seqs_.push_back(evicted_seq);
             flush_pending_worker(false);
         }
     }
@@ -230,7 +278,7 @@ void Session::exec_ingest_turn(const Job & j) {
         exec_advance_day(*j.day, j.flag1);
     }
     Turn t{cur_day_, j.user, j.assistant, j.tool, turn_counter_};
-    push_turn_worker(t);
+    push_turn_worker(t, j.live_seq);
 }
 
 std::optional<SleepResult> Session::exec_advance_day(std::optional<int32_t> next_day, bool consolidate) {
@@ -241,8 +289,10 @@ std::optional<SleepResult> Session::exec_advance_day(std::optional<int32_t> next
         if (!recent_turns_.empty()) {
             pending_flush_.insert(pending_flush_.end(), recent_turns_.begin(), recent_turns_.end());
             recent_turns_.clear();
+            pending_seqs_.insert(pending_seqs_.end(), recent_seqs_.begin(), recent_seqs_.end());
+            recent_seqs_.clear();
         }
-        flush_pending_worker(false);
+        flush_pending_worker(false, true);
     }
     cur_day_ = next_day.has_value() ? std::max(cur_day_ + 1, *next_day) : (cur_day_ + 1);
     cur_day_atomic_.store(cur_day_);
@@ -254,8 +304,10 @@ SleepResult Session::exec_sleep_now(bool advance_day_after, bool flush_window) {
     if (flush_window && !recent_turns_.empty()) {
         pending_flush_.insert(pending_flush_.end(), recent_turns_.begin(), recent_turns_.end());
         recent_turns_.clear();
+        pending_seqs_.insert(pending_seqs_.end(), recent_seqs_.begin(), recent_seqs_.end());
+        recent_seqs_.clear();
     }
-    flush_pending_worker(true);
+    flush_pending_worker(true, flush_window);
     SleepResult rep = sleeper_.sleep(*store_, cur_day_, recent_user_notes_, cfg_.session_id);
     turns_since_sleep_ = 0;
     turns_since_sleep_atomic_.store(0);
@@ -512,18 +564,12 @@ json Session::build_messages(
     json msgs = json::array();
     msgs.push_back({{"role", "system"}, {"content", sys_prompt}});
 
-    if (include_window && cfg_.window_k > 0) {
-        std::vector<Turn> hist;
-        {
-            std::lock_guard<std::mutex> lk(win_mu_);
-            hist = display_recent_turns_;
-        }
-        const size_t start = hist.size() > static_cast<size_t>(cfg_.window_k)
-            ? (hist.size() - static_cast<size_t>(cfg_.window_k)) : 0;
-        for (size_t i = start; i < hist.size(); ++i) {
-            std::string u_txt = format_turn_user_content(hist[i].user, hist[i].tool, "", static_cast<size_t>(cfg_.full_context_max_tool_chars));
+    if (include_window) {
+        std::vector<Turn> hist = recent_turns();
+        for (const auto & t : hist) {
+            std::string u_txt = format_turn_user_content(t.user, t.tool, "", static_cast<size_t>(cfg_.full_context_max_tool_chars));
             if (!u_txt.empty()) msgs.push_back({{"role", "user"}, {"content", u_txt}});
-            if (!hist[i].assistant.empty()) msgs.push_back({{"role", "assistant"}, {"content", hist[i].assistant}});
+            if (!t.assistant.empty()) msgs.push_back({{"role", "assistant"}, {"content", t.assistant}});
         }
     }
 
@@ -535,6 +581,16 @@ json Session::build_messages(
     return msgs;
 }
 
+std::vector<Turn> Session::recent_turns() const {
+    std::lock_guard<std::mutex> lk(win_mu_);
+    std::vector<Turn> out;
+    out.reserve(live_turns_.size());
+    for (const auto & lt : live_turns_) {
+        out.push_back(lt.turn);
+    }
+    return out;
+}
+
 void Session::ingest_turn_async(
     const std::string & user,
     const std::string & assistant,
@@ -542,18 +598,17 @@ void Session::ingest_turn_async(
     std::optional<int32_t> day,
     bool sleep_on_day_change
 ) {
-    // Immediately update sliding-window mirror so consecutive chat() calls see recent turns
+    // Immediately record turn in live window mirror so consecutive recalls / sessions see it
+    // with zero latency and zero blind spot until committed into Store.
+    uint64_t seq = 0;
     {
         std::lock_guard<std::mutex> lk(win_mu_);
-        if (day.has_value() && *day > cur_day_atomic_.load()) {
-            display_recent_turns_.clear();
-        }
-        if (cfg_.window_k > 0) {
-            display_recent_turns_.push_back(Turn{day.value_or(cur_day_atomic_.load()), user, assistant, tool, 0});
-            if (static_cast<int32_t>(display_recent_turns_.size()) > cfg_.window_k) {
-                display_recent_turns_.erase(display_recent_turns_.begin());
-            }
-        }
+        seq = next_live_seq_++;
+        live_turns_.push_back(LiveTurn{
+            seq,
+            Turn{day.value_or(cur_day_atomic_.load()), user, assistant, tool, 0},
+        });
+        trim_live_turns_locked();
     }
 
     Job j;
@@ -562,6 +617,7 @@ void Session::ingest_turn_async(
     j.assistant = assistant;
     j.tool = tool;
     j.day = day;
+    j.live_seq = seq;
     j.flag1 = sleep_on_day_change;
     {
         std::lock_guard<std::mutex> lk(q_mu_);
@@ -599,10 +655,6 @@ void Session::set_persona_prompt(const std::string & persona) {
 }
 
 void Session::flush(bool include_window) {
-    if (include_window) {
-        std::lock_guard<std::mutex> lk(win_mu_);
-        display_recent_turns_.clear();
-    }
     auto prom = std::make_shared<std::promise<void>>();
     auto fut = prom->get_future();
     Job j;
@@ -627,10 +679,6 @@ std::string Session::last_write_error() const {
 }
 
 std::optional<SleepResult> Session::advance_day(std::optional<int32_t> next_day, bool consolidate) {
-    {
-        std::lock_guard<std::mutex> lk(win_mu_);
-        display_recent_turns_.clear();
-    }
     auto prom = std::make_shared<std::promise<std::optional<SleepResult>>>();
     auto fut = prom->get_future();
     Job j;
@@ -647,10 +695,6 @@ std::optional<SleepResult> Session::advance_day(std::optional<int32_t> next_day,
 }
 
 SleepResult Session::sleep_now(bool advance_day_after, bool flush_window) {
-    if (flush_window) {
-        std::lock_guard<std::mutex> lk(win_mu_);
-        display_recent_turns_.clear();
-    }
     auto prom = std::make_shared<std::promise<std::optional<SleepResult>>>();
     auto fut = prom->get_future();
     Job j;
@@ -668,10 +712,6 @@ SleepResult Session::sleep_now(bool advance_day_after, bool flush_window) {
 }
 
 SleepResult Session::end_day(std::optional<int32_t> next_day) {
-    {
-        std::lock_guard<std::mutex> lk(win_mu_);
-        display_recent_turns_.clear();
-    }
     auto prom = std::make_shared<std::promise<std::optional<SleepResult>>>();
     auto fut = prom->get_future();
     Job j;
@@ -808,6 +848,17 @@ void Session::save(const std::string & npz_path) {
 
 void Session::load(const std::string & npz_path) {
     drain();
+    recent_turns_.clear();
+    recent_seqs_.clear();
+    pending_flush_.clear();
+    pending_seqs_.clear();
+    prev_flushed_.clear();
+    recent_user_notes_.clear();
+    {
+        std::lock_guard<std::mutex> lk(win_mu_);
+        live_turns_.clear();
+        flushed_through_seq_ = 0;
+    }
     store_->load(npz_path);
     cur_day_ = store_->cur_day();
     cur_day_atomic_.store(cur_day_);

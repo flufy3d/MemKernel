@@ -1061,6 +1061,60 @@ mk_status_t mk_session_verify_invariants(const mk_session_t * session) {
     }
 }
 
+mk_status_t mk_session_get_recent_turns(
+    const mk_session_t * session,
+    mk_recent_turn_t ** out_turns,
+    size_t * out_n_turns
+) {
+    if (!session || !session->impl || !out_turns || !out_n_turns) {
+        set_error("null argument");
+        return MK_ERR_INVALID_ARG;
+    }
+    *out_turns = nullptr;
+    *out_n_turns = 0;
+    try {
+        clear_error();
+        std::vector<mk::Turn> turns = session->impl->recent_turns();
+        if (turns.empty()) {
+            return MK_OK;
+        }
+        auto * arr = static_cast<mk_recent_turn_t *>(std::calloc(turns.size(), sizeof(mk_recent_turn_t)));
+        if (!arr) {
+            set_error("out of memory");
+            return MK_ERR_INTERNAL;
+        }
+        for (size_t i = 0; i < turns.size(); ++i) {
+            arr[i].day = turns[i].day;
+            arr[i].user = dup_cstr(turns[i].user);
+            arr[i].assistant = dup_cstr(turns[i].assistant);
+            arr[i].tool = dup_cstr(turns[i].tool);
+            if (!arr[i].user || !arr[i].assistant || !arr[i].tool) {
+                mk_recent_turns_free(arr, turns.size());
+                set_error("out of memory");
+                return MK_ERR_INTERNAL;
+            }
+        }
+        *out_turns = arr;
+        *out_n_turns = turns.size();
+        return MK_OK;
+    } catch (const std::exception & e) {
+        return translate_exception(e);
+    } catch (...) {
+        set_error("unknown error");
+        return MK_ERR_INTERNAL;
+    }
+}
+
+void mk_recent_turns_free(mk_recent_turn_t * turns, size_t n_turns) {
+    if (!turns) return;
+    for (size_t i = 0; i < n_turns; ++i) {
+        std::free(turns[i].user);
+        std::free(turns[i].assistant);
+        std::free(turns[i].tool);
+    }
+    std::free(turns);
+}
+
 mk_status_t mk_session_flush(mk_session_t * session, bool include_window) {
     if (!session || !session->impl) { set_error("null session"); return MK_ERR_INVALID_ARG; }
     try {
@@ -1104,6 +1158,16 @@ mk_status_t mk_session_advance_day(mk_session_t * session, int32_t next_day, boo
     try {
         clear_error();
         session->impl->advance_day(next_day > 0 ? std::optional<int32_t>(next_day) : std::nullopt, consolidate);
+        return MK_OK;
+    } catch (const std::exception & e) { return translate_exception(e); }
+    catch (...) { set_error("unknown error"); return MK_ERR_INTERNAL; }
+}
+
+mk_status_t mk_session_sleep_now(mk_session_t * session, bool advance_day_after, bool flush_window) {
+    if (!session || !session->impl) { set_error("null session"); return MK_ERR_INVALID_ARG; }
+    try {
+        clear_error();
+        session->impl->sleep_now(advance_day_after, flush_window);
         return MK_OK;
     } catch (const std::exception & e) { return translate_exception(e); }
     catch (...) { set_error("unknown error"); return MK_ERR_INTERNAL; }
