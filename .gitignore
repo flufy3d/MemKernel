@@ -37,6 +37,9 @@ runs/
 # Promo video workspace (local only — never commit)
 video/
 
+# Paper workspace (local only — never commit)
+paper/
+
 # OS / IDE
 .DS_Store
 Thumbs.db
