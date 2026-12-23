@@ -49,3 +49,12 @@ def test_env_overrides(monkeypatch):
     assert cfg.llm.model == "custom-local-70b"
     assert cfg.session.window_k == 6
     assert cfg.retrieval.backend == "cpu_hash"
+
+
+def test_deepseek_settings_match_what_its_api_accepts():
+    root = Path(__file__).resolve().parents[1]
+    for cfg in (MemKernelConfig.from_preset(128, provider="deepseek"), MemKernelConfig.from_file(root / "configs/default_128kb.json")):
+        assert cfg.llm.base_url == "https://api.deepseek.com/v1"
+        assert cfg.llm.model == "deepseek-flash"  # deepseek-chat was retired on 2026-07-24
+        assert cfg.llm.json_schema_mode == "json_object"  # json_schema is not supported
+        assert cfg.llm.reasoning_effort == "none"

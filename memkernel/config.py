@@ -111,7 +111,7 @@ class LLMConfig:
 
     provider: str = "openai_compatible"  # openai_compatible | opencode_go | deepseek | openai | llama_cpp | vllm | mock
     base_url: str = "https://api.openai.com/v1"
-    model: str = "deepseek-chat"
+    model: str = "deepseek-flash"
     fast_model: Optional[str] = None
     api_key: Optional[str] = None
     api_key_env: str = "OPENAI_API_KEY"
@@ -293,8 +293,10 @@ class MemKernelConfig:
             llm.enforce_go_billing = True
         elif provider == "deepseek":
             llm.base_url = "https://api.deepseek.com/v1"
-            llm.model = "deepseek-chat"
+            llm.model = "deepseek-flash"
             llm.api_key_env = "DEEPSEEK_API_KEY"
+            llm.json_schema_mode = "json_object"  # the API accepts only text or json_object
+            llm.reasoning_effort = "none"  # thinking is on by default
         elif provider == "llama_cpp":
             llm.base_url = "http://127.0.0.1:8080/v1"
             llm.model = "local-model"

@@ -701,7 +701,7 @@ mk_llm_config_t mk_llm_config_default(void) {
     mk_llm_config_t c{};
     c.provider = "openai_compatible";
     c.base_url = "https://api.openai.com/v1";
-    c.model = "deepseek-chat";
+    c.model = "deepseek-flash";
     c.api_key = nullptr;
     c.api_key_env = "OPENAI_API_KEY";
     c.reasoning_effort = nullptr;

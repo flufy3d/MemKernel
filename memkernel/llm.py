@@ -92,7 +92,7 @@ class OpenAICompatibleClient:
         self,
         *,
         base_url: str = "https://api.openai.com/v1",
-        model: str = "deepseek-chat",
+        model: str = "deepseek-flash",
         api_key: Optional[str] = None,
         api_key_env: str = "OPENAI_API_KEY",
         reasoning_effort: Optional[str] = None,
