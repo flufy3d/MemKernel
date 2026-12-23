@@ -256,6 +256,8 @@ cmake --build build\win -j
 
 ### 1B. Linux / WSL2 (GCC/Clang + CUDA + Ninja)
 
+> **ARM64 note:** on aarch64 there is no CUDA and no AVX. Use the CPU-only source build in section 1D below instead of the CUDA/AVX flags here.
+
 ```bash
 # 0. Get the llama.cpp fork next to this repo (upstream llama.cpp lacks the per-context stream-priority API)
 git clone https://github.com/flufy3d/llama.cpp ../llama.cpp
@@ -316,6 +318,44 @@ pytest
 ```
 
 The first run compiles the Metal shaders and can take several seconds. CPU affinity and GPU stream priority have no effect on macOS.
+
+### 1D. Linux on ARM64 (aarch64) — CPU only
+
+There is no `linux_aarch64` wheel yet and no CUDA-on-ARM support, but the CPU build works from source on aarch64 (verified on an NVIDIA DGX Spark, Ubuntu 24.04, GCC 13). Leave out the AVX/CUDA flags from 1B and build with `GGML_NATIVE=ON`:
+
+```bash
+# 0. Get the llama.cpp fork next to this repo (same pinned commit as 1B)
+git clone https://github.com/flufy3d/llama.cpp ../llama.cpp
+git -C ../llama.cpp checkout 1ca68f57cadff1e1a4295f242d2698ec347d2b4a
+
+# 1. Python env. The interpreter must ship development headers (Python.h) for the
+#    nanobind _native extension. On Debian/Ubuntu: apt install python3-dev, or use a
+#    uv/pyenv CPython (which bundles headers). A bare python3 without headers fails
+#    cmake with "missing: Python_INCLUDE_DIRS Development.Module".
+python3 -m venv .venv && source .venv/bin/activate
+pip install numpy nanobind pytest pyyaml
+
+# 2. Build llama.cpp shared libs (CPU; no AVX/CUDA flags)
+cmake -S ../llama.cpp -B ../llama.cpp/build-memkernel -G Ninja \
+  -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON -DGGML_NATIVE=ON \
+  -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_TOOLS=OFF
+cmake --build ../llama.cpp/build-memkernel --target llama
+
+# 3. Build libmemkernel.so, test_capi, and memkernel/_native*.so
+cmake -S cpp -B build/linux -G Ninja \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DPython_EXECUTABLE="$(which python)" \
+  -DLLAMA_CPP_DIR=../llama.cpp \
+  -DLLAMA_CPP_BUILD_DIR=../llama.cpp/build-memkernel
+cmake --build build/linux
+./build/linux/test_capi
+
+# 4. Install Python package & verify
+pip install -e ".[dev]"
+pytest
+```
+
+Expected on a clean checkout: `test_capi` prints `ALL C11 ABI & CONCURRENCY CHECKS PASSED`, and `pytest` passes with only the GGUF-model tests skipped (when no models are present). The Qwen3-0.6B embedding/reranker models then run on CPU — slower than GPU, but functional.
 
 ### 2. GGUF Model Lookup & Configuration
 
