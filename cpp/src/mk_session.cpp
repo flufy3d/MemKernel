@@ -218,7 +218,11 @@ void Session::flush_pending_worker(bool force, bool clear_window) {
     }
 
     try {
-        updater_.process(*store_, batch, cfg_.session_id, prev_flushed_);
+        if (!updater_.process(*store_, batch, cfg_.session_id, prev_flushed_).parse_ok) {
+            // Not a hard failure for callers, but the facts of this batch are gone: make it visible.
+            record_write_error(std::make_exception_ptr(
+                std::runtime_error("memory extraction returned no valid JSON; batch not stored")));
+        }
     } catch (...) {
         std::lock_guard<std::mutex> lk(win_mu_);
         failed_through_seq_ = std::max(failed_through_seq_, max_seq);

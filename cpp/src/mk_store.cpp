@@ -2618,7 +2618,7 @@ ProfileSections Store::build_profile_sections(int32_t max_user_items, int32_t ma
 // ================================================================ Persistence (.npz)
 void Store::save(const std::string & npz_path) const {
     ReadGuard lk(*this);
-    std::filesystem::path p(npz_path);
+    const std::filesystem::path p = path_from_utf8(npz_path);
     if (p.has_parent_path()) {
         std::filesystem::create_directories(p.parent_path());
     }

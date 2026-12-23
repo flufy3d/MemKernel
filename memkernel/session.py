@@ -332,6 +332,27 @@ class MemKernelSession:
         if self._native_sess is not None:
             self._native_sess.drain()
 
+    def flush(self, *, include_window: bool = True) -> None:
+        """Commit pending turns now, by default including the recent window. Raises if the write fails."""
+        if self._native_sess is not None:
+            if include_window:
+                with self._lock:
+                    self.recent_turns.clear()
+            self._native_sess.flush(bool(include_window))
+
+    @property
+    def write_error_count(self) -> int:
+        """Failed background writes since start, including extraction replies that were not valid JSON."""
+        return int(self._native_sess.write_error_count) if self._native_sess is not None else 0
+
+    @property
+    def last_write_error(self) -> str:
+        return str(self._native_sess.last_write_error) if self._native_sess is not None else ""
+
+    @property
+    def turns_since_sleep(self) -> int:
+        return int(self._native_sess.turns_since_sleep) if self._native_sess is not None else 0
+
     def pending_queue_size(self) -> int:
         return int(self._native_sess.pending_queue_size()) if self._native_sess is not None else 0
 
@@ -801,7 +822,7 @@ class MemKernelSession:
             "arm": self.cfg.arm,
             "day": self.cur_day,
             "turns": self.turn_counter,
-            "turns_since_sleep": int(self._native_sess.turns_since_sleep) if self._native_sess is not None else 0,
+            "turns_since_sleep": self.turns_since_sleep,
             "recent_window": len(self.recent_turns),
             "window_k": self.cfg.window_k,
             "pending_flush": self.pending_queue_size(),

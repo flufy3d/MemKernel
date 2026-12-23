@@ -941,6 +941,12 @@ NB_MODULE(_native, m) {
         }, nb::arg("user"), nb::arg("assistant") = "", nb::arg("tool") = "",
            nb::arg("day") = std::nullopt, nb::arg("sleep_on_day_change") = true)
         .def("drain", [](PySession & s) { nb::gil_scoped_release rel; s.impl->drain(); })
+        .def("flush", [](PySession & s, bool include_window) {
+            nb::gil_scoped_release rel;
+            s.impl->flush(include_window);
+        }, nb::arg("include_window") = true)
+        .def_prop_ro("write_error_count", [](const PySession & s) { return s.impl->write_error_count(); })
+        .def_prop_ro("last_write_error", [](const PySession & s) { return s.impl->last_write_error(); })
         .def("advance_day", [](PySession & s, std::optional<int32_t> next_day, bool consolidate) {
             nb::gil_scoped_release rel;
             return s.impl->advance_day(next_day, consolidate);

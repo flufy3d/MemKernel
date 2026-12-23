@@ -191,6 +191,14 @@ NpyArray decode_npy(const uint8_t * buf, size_t len) {
     return out;
 }
 
+std::filesystem::path path_from_utf8(const std::string & path) {
+    try {
+        return std::filesystem::u8path(path);
+    } catch (const std::exception &) {
+        return std::filesystem::path(path);
+    }
+}
+
 void write_npz(const std::string & path, const std::map<std::string, NpyArray> & arrays) {
     struct EntryMeta {
         std::string fname;
@@ -277,7 +285,7 @@ void write_npz(const std::string & path, const std::map<std::string, NpyArray> &
     wr_u32(zip, cd_offset);
     wr_u16(zip, 0);
 
-    std::ofstream ofs(path, std::ios::binary | std::ios::trunc);
+    std::ofstream ofs(path_from_utf8(path), std::ios::binary | std::ios::trunc);
     if (!ofs) {
         throw std::runtime_error("cannot open file for writing: " + path);
     }
@@ -288,7 +296,7 @@ void write_npz(const std::string & path, const std::map<std::string, NpyArray> &
 }
 
 std::map<std::string, NpyArray> read_npz(const std::string & path) {
-    std::ifstream ifs(path, std::ios::binary | std::ios::ate);
+    std::ifstream ifs(path_from_utf8(path), std::ios::binary | std::ios::ate);
     if (!ifs) {
         throw std::runtime_error("cannot open npz file: " + path);
     }
