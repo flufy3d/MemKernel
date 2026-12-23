@@ -32,7 +32,7 @@ Keep it running while you use dsh. Ctrl+C writes what is still queued and stops 
 dsh plugin --profile web add dsh-memkernel
 ```
 
-Use `--profile headless` for `dsh headless`. Each profile needs its own install. Restart dsh afterwards. For a day after a release, dsh may still install the version before it; to get the newest, name it, as in `dsh-memkernel@0.1.1`.
+Use `--profile headless` for `dsh headless`. Each profile needs its own install. Restart dsh afterwards. For a day after a release, dsh may still install the version before it; to get the newest, name it, as in `dsh-memkernel@0.1.2`.
 
 ## 3. Check it
 

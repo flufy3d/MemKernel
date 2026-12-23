@@ -1,6 +1,6 @@
 {
   "name": "dsh-memkernel",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Long-term memory for DeepSeek Harness, backed by a local MemKernel service",
   "keywords": [
     "dsh",
