@@ -162,13 +162,16 @@ private:
     void clear_threadpool_locked();
     void sync_stream_priority_locked();
     std::vector<int32_t> tokenize_for_embed(const std::string & text) const;
+    void ensure_query_prefix_locked();
 
     LlamaBackendConfig cfg_;
     llama_model * model_ = nullptr;
     bool own_model_ = false;
+    bool q_prefix_warm_ = false;
     llama_context * ctx_ = nullptr;
     llama_batch_ext * batch_ = nullptr;
     ggml_threadpool * threadpool_ = nullptr;
+    std::vector<int32_t> q_prefix_ids_;
     int32_t full_dim_ = kEmbedFullDim;
     int32_t eos_id_ = 151643;
     int32_t applied_priority_level_ = 0;
