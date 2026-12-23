@@ -129,12 +129,21 @@ memkernel audit
 
 ### 2. 放好模型
 
-把 `qwen3-embedding-0.6b-q8_0.gguf` 和 `qwen3-reranker-0.6b-q8_0.gguf`（也可以用 `bf16` 版）放进下面任一位置：
+需要两个本地模型，一共约 1.3 GB。直接下载转换好的 Q8 版（Windows 上把 `curl` 换成 `curl.exe`）：
+
+```bash
+curl -L -o qwen3-embedding-0.6b-q8_0.gguf https://huggingface.co/Qwen/Qwen3-Embedding-0.6B-GGUF/resolve/main/Qwen3-Embedding-0.6B-Q8_0.gguf
+curl -L -o qwen3-reranker-0.6b-q8_0.gguf https://huggingface.co/ggml-org/Qwen3-Reranker-0.6B-Q8_0-GGUF/resolve/main/qwen3-reranker-0.6b-q8_0.gguf
+```
+
+文件名不要改，放进下面任一位置：
 
 - 环境变量 `MEMKERNEL_MODEL_DIR` 指向的目录
 - Windows：`%LOCALAPPDATA%\memkernel\models`
 - Linux：`~/.cache/memkernel/models`
 - 仓库里的 `data/models`
+
+多数配置默认用精度更高的 BF16 版，需要自己用 llama.cpp 的 `convert_hf_to_gguf.py` 从原版模型转换。v1.2.0 之后的版本找不到 BF16 时会自动改用 Q8；**v1.2.0 及更早版本**要把配置里的 `embed_model` 和 `rerank_model` 改成上面的 Q8 文件名。
 
 ### 3. 选配置
 

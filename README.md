@@ -359,11 +359,20 @@ Expected on a clean checkout: `test_capi` prints `ALL C11 ABI & CONCURRENCY CHEC
 
 ### 2. GGUF Model Lookup & Configuration
 
-Place `qwen3-embedding-0.6b-{q8_0,bf16}.gguf` and `qwen3-reranker-0.6b-{q8_0,bf16}.gguf` in any of the automatic search paths (checked in order):
+MemKernel needs two local models, about 1.3 GB in total. Download the ready-made Q8_0 files (on Windows, type `curl.exe` instead of `curl`):
+
+```bash
+curl -L -o qwen3-embedding-0.6b-q8_0.gguf https://huggingface.co/Qwen/Qwen3-Embedding-0.6B-GGUF/resolve/main/Qwen3-Embedding-0.6B-Q8_0.gguf
+curl -L -o qwen3-reranker-0.6b-q8_0.gguf https://huggingface.co/ggml-org/Qwen3-Reranker-0.6B-Q8_0-GGUF/resolve/main/qwen3-reranker-0.6b-q8_0.gguf
+```
+
+Keep these file names and place both files in any of the automatic search paths (checked in order):
 1. Explicit path in config
 2. `$MEMKERNEL_MODEL_DIR`
 3. `%LOCALAPPDATA%\memkernel\models` (Windows) / `~/.cache/memkernel/models` (Linux & Windows)
 4. `<repo>/data/models` or `<cwd>/data/models`
+
+Most presets ask for the BF16 versions (`qwen3-embedding-0.6b-bf16.gguf`, `qwen3-reranker-0.6b-bf16.gguf`), which you have to convert from the original models yourself with llama.cpp's `convert_hf_to_gguf.py`. After v1.2.0, MemKernel uses the Q8_0 files when the BF16 ones are missing. **With v1.2.0 or older**, change `embed_model` and `rerank_model` in your config to the Q8_0 names.
 
 Copy `.env.example` to `.env` (git-ignored) and pick any preset in [`configs/`](configs/):
 - `configs/default_128kb.json` — Recommended 128 KB with DeepSeek / OpenAI-compatible API

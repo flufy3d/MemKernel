@@ -14,6 +14,7 @@ import os
 import threading
 import time
 import urllib.request
+import warnings
 from pathlib import Path
 from typing import Optional, Sequence
 
@@ -70,7 +71,23 @@ def resolve_gguf_path(spec: str) -> Path:
         if c.is_file():
             return c.resolve()
     searched = ", ".join(str(c) for c in [p, *candidates])
-    raise FileNotFoundError(f"GGUF model {spec!r} not found. Searched: {searched}")
+    raise FileNotFoundError(f"GGUF model {spec!r} not found (download links: README, section 2). Searched: {searched}")
+
+
+def available_gguf(spec: str) -> str:
+    """`spec`, or its Q8_0 version if only that one is installed: BF16 files have no public download."""
+    if not spec.endswith("-bf16.gguf"):
+        return spec
+    q8 = spec.removesuffix("-bf16.gguf") + "-q8_0.gguf"
+    for name in (spec, q8):
+        try:
+            resolve_gguf_path(name)
+        except FileNotFoundError:
+            continue
+        if name == q8:
+            warnings.warn(f"{spec} not found, using {q8} instead; scores can differ slightly", stacklevel=3)
+        return name
+    return spec
 
 
 # ---------------------------------------------------------------- Pure-CPU deterministic stack
@@ -312,7 +329,7 @@ class LlamaCppEmbedder:
         lazy: bool = True,
         use_cache: bool = True,
     ):
-        self.model_spec = str(model_path)
+        self.model_spec = available_gguf(str(model_path))
         self.device = device
         self.n_gpu_layers = 0 if (device and device.lower() == "cpu") else int(n_gpu_layers)
         self.n_threads = int(n_threads)
@@ -469,7 +486,7 @@ class LlamaCppReranker:
         use_cache: bool = True,
         instruction: str = C.RERANK_DEFAULT_INSTRUCTION,
     ):
-        self.model_spec = str(model_path)
+        self.model_spec = available_gguf(str(model_path))
         self.device = device
         self.n_gpu_layers = 0 if (device and device.lower() == "cpu") else int(n_gpu_layers)
         self.chunk_size = max(1, int(chunk_size))

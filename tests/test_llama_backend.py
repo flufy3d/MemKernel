@@ -11,6 +11,7 @@ from memkernel.embed import (
     LlamaCppEmbedder,
     LlamaCppReranker,
     LlamaCppTokenizer,
+    available_gguf,
     build_retrieval_stack,
     resolve_gguf_path,
 )
@@ -32,6 +33,18 @@ def test_all_configs_load_with_llama_cpp_backend():
         assert cfg.retrieval.backend == "llama_cpp", f"{path.name} expected llama_cpp"
         assert cfg.retrieval.embed_model.endswith(".gguf")
         assert cfg.retrieval.rerank_model.endswith(".gguf")
+
+
+def test_missing_bf16_model_falls_back_to_q8(tmp_path, monkeypatch, recwarn):
+    monkeypatch.setenv("MEMKERNEL_MODEL_DIR", str(tmp_path))
+    assert available_gguf("fake-bf16.gguf") == "fake-bf16.gguf"  # neither exists: the error names the configured file
+    (tmp_path / "fake-q8_0.gguf").touch()
+    assert not recwarn
+    with pytest.warns(UserWarning, match="using fake-q8_0.gguf"):
+        emb = LlamaCppEmbedder("fake-bf16.gguf", cache_dir=tmp_path / "cache")
+    assert emb.cache_dir.name == "emb_fake-q8_0"  # never mixes vectors of two models in one cache
+    (tmp_path / "fake-bf16.gguf").touch()
+    assert available_gguf("fake-bf16.gguf") == "fake-bf16.gguf"
 
 
 def test_no_pytorch_import_in_memkernel_embed():

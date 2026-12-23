@@ -5,8 +5,10 @@
 ### Added
 - **Linux ARM64 (aarch64), CPU**: prebuilt Python 3.12 wheel and C11 SDK, built and tested on GitHub Actions. They need an ARMv8.2 CPU with dot-product and FP16 instructions. CUDA on ARM is not supported yet.
 - README section 1D: building from source on ARM64 Linux (thanks @vampcheah, #7).
+- README: download links for the two Q8_0 models.
 
 ### Changed
+- If a configured BF16 model is not installed but its Q8_0 version is, the Q8_0 version is used and a warning is shown. Before, the default configs failed for anyone who only had the Q8_0 files.
 - On Apple silicon, single-query embedding reuses the fixed instruction prefix; the contributor measured 19.1 ms before and 10.8 ms after on an M4. The default thread count is now the number of performance cores (thanks @taxueseek, #5).
 
 ## v1.2.0 — 2026-12-23
