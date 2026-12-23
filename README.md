@@ -26,7 +26,7 @@ What it fixes:
 - **New chat, explain it all again.** Preferences and project rules carry over to every new chat.
 - **Fixed yesterday, wrong again today.** New decisions replace old ones, and tool output can never overwrite your rules.
 
-It is written in C++, needs no database and no PyTorch, and runs on Windows and Linux, on CPU or an NVIDIA GPU. It works with DeepSeek, OpenAI-compatible APIs, llama.cpp and vLLM. The store can be set from 32 KB to 4 MB.
+It is written in C++, needs no database and no PyTorch, and runs on Windows and Linux, on CPU or an NVIDIA GPU. It also builds on Apple silicon Macs, where [Metal is not verified on real hardware yet](#1c-macos-on-apple-silicon-metal--ninja). It works with DeepSeek, OpenAI-compatible APIs, llama.cpp and vLLM. The store can be set from 32 KB to 4 MB.
 
 Everyone is racing to a bigger context window. We went the other way: 128 KB. Kilobytes, not tokens.
 
@@ -41,6 +41,10 @@ Everyone is racing to a bigger context window. We went the other way: 128 KB. Ki
 ## Used in
 
 **[EchoBridge](https://github.com/flufy3d/EchoBridge)**, our own self-hosted realtime voice AI engine, runs MemKernel inside the same C++ process as its speech recognition and speech synthesis. All of its local models fit on one 8 GB RTX 3070, with the main LLM in the cloud. Adding long-term memory moved the median time to first audio from 45.7 ms to 47.0 ms, and after a restart it answered 8 of 8 questions about earlier conversations ([test details, in Chinese](https://github.com/flufy3d/EchoBridge/blob/main/docs/MEMKERNEL.md)).
+
+## Use it in DeepSeek Harness
+
+`memkernel serve` and the plugin in [`integrations/dsh`](integrations/dsh) give [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (`dsh`) a long-term memory per project. What you say in one session is recalled in later ones, without asking. Only what you typed yourself is trusted as yours. Setup, and what leaves your computer: [docs/dsh.md](docs/dsh.md). It is not in the v1.1.0 packages, so build from source for now.
 
 ---
 
@@ -275,6 +279,41 @@ python3 -m memkernel.cli audit
 pytest
 ```
 
+### 1C. macOS on Apple silicon (Metal + Ninja)
+
+GitHub Actions builds and tests this on every change, but without models or a physical GPU. Embedding and reranking on a real Mac have not been verified yet; [reports are welcome](https://github.com/flufy3d/MemKernel/issues). The next release will include a prebuilt wheel.
+
+```bash
+# 0. Xcode command line tools, CMake, Ninja, Python 3.10+, and the llama.cpp fork next to this repo
+git clone https://github.com/flufy3d/llama.cpp ../llama.cpp
+git -C ../llama.cpp checkout 1ca68f57cadff1e1a4295f242d2698ec347d2b4a
+python3 -m venv .venv && source .venv/bin/activate
+pip install numpy nanobind pytest pyyaml
+
+# 1. Build llama.cpp shared libs
+export MACOSX_DEPLOYMENT_TARGET=14.0
+cmake -S ../llama.cpp -B ../llama.cpp/build-memkernel -G Ninja \
+  -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON \
+  -DGGML_NATIVE=OFF -DGGML_METAL=ON -DGGML_METAL_EMBED_LIBRARY=ON -DGGML_OPENMP=OFF \
+  -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_TOOLS=OFF
+cmake --build ../llama.cpp/build-memkernel --target llama
+
+# 2. Build libmemkernel.dylib, test_capi, and memkernel/_native*.so
+cmake -S cpp -B build/macos -G Ninja \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DPython_EXECUTABLE="$(which python)" \
+  -DLLAMA_CPP_DIR=../llama.cpp \
+  -DLLAMA_CPP_BUILD_DIR=../llama.cpp/build-memkernel
+cmake --build build/macos
+./build/macos/test_capi
+
+# 3. Install Python package & verify
+pip install -e ".[dev]"
+pytest
+```
+
+The first run compiles the Metal shaders and can take several seconds. CPU affinity and GPU stream priority have no effect on macOS.
+
 ### 2. GGUF Model Lookup & Configuration
 
 Place `qwen3-embedding-0.6b-{q8_0,bf16}.gguf` and `qwen3-reranker-0.6b-{q8_0,bf16}.gguf` in any of the automatic search paths (checked in order):
@@ -333,6 +372,7 @@ python scripts/bench_inference.py
 - **Films**: [English, 1:24](https://youtu.be/o7AsRiQhuhg) · [Chinese, 1:24](https://www.bilibili.com/video/BV1arUmz8EYC) · [v1.0.0 launch film, 3:11](https://youtu.be/4ENut2K-vUY)
 - [`docs/v05_ring0_math.md`](docs/v05_ring0_math.md) — v0.5 Ring-0 mathematical architecture & official LoCoMo Full-10 / LongMemEval-S pilot100 & Full-500 report
 - [`docs/industry_comparison.md`](docs/industry_comparison.md) — Industry comparison on LoCoMo & LongMemEval-S under strict 128 KB fixed-byte constraints vs. unbounded memory systems (Mem0, Zep, EverMemOS, etc.)
+- [`docs/dsh.md`](docs/dsh.md) — Long-term memory for DeepSeek Harness
 - [`docs/c_api.md`](docs/c_api.md) — Pure-C11 ABI reference, host model provider modes, and Windows/Linux build & link guide
 - [`benchmarks/README.md`](benchmarks/README.md) — Fair evaluation harnesses for LongMemEval-S, LoCoMo, and SWE-Bench-CL
 

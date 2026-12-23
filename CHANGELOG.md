@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- **DeepSeek Harness**: `memkernel serve`, a local memory service with one store per project, and a dsh plugin in `integrations/dsh` that recalls and writes memory automatically. Tested with dsh 0.3.0-rc.4. See [docs/dsh.md](docs/dsh.md).
+- **macOS arm64 (Metal)**: builds from source on Apple silicon, for macOS 14+. Metal inference has not been verified on a real Mac yet.
+- **Automated builds**: GitHub Actions builds, tests and packages Windows x64 CPU, Linux x86_64 CPU and macOS arm64 Metal. CUDA packages are still built and tested by hand. See [docs/releasing.md](docs/releasing.md).
+- **Python**: `MemKernelSession.flush()`, `write_error_count`, `last_write_error` and `turns_since_sleep`.
+
+### Changed
+- Extraction replies that are not valid JSON now count as background write errors. Before, that batch was lost silently.
+- The default model name is `deepseek-flash`; DeepSeek retired `deepseek-chat` on 2026-07-24.
+- Building the Python package from source needs `setuptools>=77`.
+
+### Fixed
+- The `deepseek` preset and `configs/default_128kb.json` use a current model and `json_object` replies with thinking off. DeepSeek's API does not support the strict JSON schema they sent before.
+- On Windows, stores in folders with non-ASCII names were saved under a garbled path. Files saved that way stay there and must be moved by hand.
+- `MK_VERSION_MINOR` in `memkernel.h` was 0 in v1.1.0, although `MK_VERSION_STRING` was right.
+
 ## v1.1.0 — 2026-12-23
 
 Backward-compatible C API additions for embedders, more resilient background writes, and Chinese spoken-numeral support. Existing v1.0.0 function signatures and struct layouts are unchanged.
