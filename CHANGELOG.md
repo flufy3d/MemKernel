@@ -4,7 +4,7 @@
 
 ### Added
 - **DeepSeek Harness**: `memkernel serve`, a local memory service with one store per project, and a dsh plugin in `integrations/dsh` that recalls and writes memory automatically. Tested with dsh 0.3.0-rc.4. See [docs/dsh.md](docs/dsh.md).
-- **macOS arm64 (Metal)**: builds from source on Apple silicon, for macOS 14+. Metal inference has not been verified on a real Mac yet.
+- **macOS arm64 (Metal)**: builds from source on Apple silicon, for macOS 14+. This build has not been tried on a physical Mac yet.
 - **Automated builds**: GitHub Actions builds, tests and packages Windows x64 CPU, Linux x86_64 CPU and macOS arm64 Metal. CUDA packages are still built and tested by hand. See [docs/releasing.md](docs/releasing.md).
 - **Python**: `MemKernelSession.flush()`, `write_error_count`, `last_write_error` and `turns_since_sleep`.
 

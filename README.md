@@ -26,7 +26,7 @@ What it fixes:
 - **New chat, explain it all again.** Preferences and project rules carry over to every new chat.
 - **Fixed yesterday, wrong again today.** New decisions replace old ones, and tool output can never overwrite your rules.
 
-It is written in C++, needs no database and no PyTorch, and runs on Windows and Linux, on CPU or an NVIDIA GPU. It also builds on Apple silicon Macs, where [Metal is not verified on real hardware yet](#1c-macos-on-apple-silicon-metal--ninja). It works with DeepSeek, OpenAI-compatible APIs, llama.cpp and vLLM. The store can be set from 32 KB to 4 MB.
+It is written in C++, needs no database and no PyTorch, and runs on Windows and Linux, on CPU or an NVIDIA GPU. It also builds on Apple silicon Macs, where [Metal still needs testing on real hardware](#1c-macos-on-apple-silicon-metal--ninja). It works with DeepSeek, OpenAI-compatible APIs, llama.cpp and vLLM. The store can be set from 32 KB to 4 MB.
 
 Everyone is racing to a bigger context window. We went the other way: 128 KB. Kilobytes, not tokens.
 
@@ -281,7 +281,7 @@ pytest
 
 ### 1C. macOS on Apple silicon (Metal + Ninja)
 
-GitHub Actions builds and tests this on every change, but without models or a physical GPU. Embedding and reranking on a real Mac have not been verified yet; [reports are welcome](https://github.com/flufy3d/MemKernel/issues). The next release will include a prebuilt wheel.
+GitHub Actions builds and tests this on every change, but without models or a physical GPU. A [community fork](https://github.com/flufy3d/MemKernel/issues/2) runs the real models with Metal on an M4, but this repository's own build has not been tried on a physical Mac yet; [reports are welcome](https://github.com/flufy3d/MemKernel/issues). The next release will include a prebuilt wheel.
 
 ```bash
 # 0. Xcode command line tools, CMake, Ninja, Python 3.10+, and the llama.cpp fork next to this repo

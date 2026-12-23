@@ -26,7 +26,7 @@
 - **换个窗口，又得从头交代。** 个人偏好和项目规则跨对话保留。
 - **昨天刚纠正，今天又犯。** 新决定会盖掉旧决定，工具输出改不了你定的规则。
 
-C++ 编写，不用数据库，不用 PyTorch。Windows 和 Linux 都能跑，纯 CPU 或 NVIDIA 显卡都行；Apple 芯片的 Mac 可以从源码编译，Metal 还没在真机上测过。支持 DeepSeek、OpenAI 兼容接口、llama.cpp 和 vLLM，记忆库可以从 32 KB 配到 4 MB。
+C++ 编写，不用数据库，不用 PyTorch。Windows 和 Linux 都能跑，纯 CPU 或 NVIDIA 显卡都行；Apple 芯片的 Mac 可以从源码编译，Metal 版还需要真机测试。支持 DeepSeek、OpenAI 兼容接口、llama.cpp 和 vLLM，记忆库可以从 32 KB 配到 4 MB。
 
 大家都在卷更大的上下文，我们反着来：128 KB。是 KB，不是 Token。
 
