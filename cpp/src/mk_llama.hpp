@@ -232,6 +232,7 @@ private:
     ggml_threadpool * threadpool_ = nullptr;
     std::vector<int32_t> prefix_ids_;
     std::vector<int32_t> suffix_ids_;
+    std::vector<int32_t> cached_prefix_ids_;
     int32_t chunk_size_ = 8;
     int32_t max_len_ = 1024;
     int32_t applied_priority_level_ = 0;
