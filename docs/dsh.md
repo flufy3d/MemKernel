@@ -4,7 +4,7 @@ This gives [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (
 
 There are two parts: `memkernel serve`, a small service on your computer that owns the memory files, and a dsh plugin in [`integrations/dsh`](../integrations/dsh).
 
-Tested with dsh 0.3.0-rc.4 on Windows 11. dsh is a developer preview, so the plugin only accepts dsh 0.3.x.
+Tested with dsh 0.3.0-rc.4, 0.3.0-rc.5 and 0.4.0-alpha.1 on Windows 11. dsh is a developer preview, so the plugin only accepts dsh 0.3.x and 0.4.x.
 
 ## 1. Start the service
 
@@ -24,20 +24,17 @@ The model named here turns conversations into short facts. Other providers:
 | `vllm` | a vLLM server on `127.0.0.1:8000`; nothing leaves your computer |
 | anything OpenAI-compatible | omit `--provider`; set `OPENAI_API_KEY`, `MEMKERNEL_BASE_URL` and `MEMKERNEL_MODEL` |
 
+MemKernel v1.2.0 does not start with only the Q8_0 models. Until the next version, copy [`configs/default_128kb.json`](../configs/default_128kb.json), change `embed_model` and `rerank_model` to the Q8_0 file names, and start the service with `--config <your copy>` instead of `--provider deepseek`.
+
 Keep it running while you use dsh. Ctrl+C writes what is still queued and stops it.
 
 ## 2. Install the plugin
 
-The plugin is not on npm yet, so pack it from this repository (Node 24.22.3 or newer, and pnpm, which dsh uses to install plugins):
-
 ```bash
-cd integrations/dsh
-npm install --include=dev
-npm pack
-dsh plugin --profile web add ./dsh-memkernel-0.1.0.tgz
+dsh plugin --profile web add dsh-memkernel
 ```
 
-Use `--profile headless` for `dsh headless`. Each profile needs its own install. Restart dsh afterwards.
+Use `--profile headless` for `dsh headless`. Each profile needs its own install. Restart dsh afterwards. dsh skips versions published less than 24 hours ago; to get one anyway, name it, as in `dsh-memkernel@0.1.0`.
 
 ## 3. Check it
 
@@ -76,7 +73,7 @@ Add an entry to `$DSH_HOME/profiles/<profile>/cordis.patch.yml`, for example:
 - id: memkernel
   config:
     maxToolChars: 0
-    timeoutMs: 5000
+    timeoutMs: 15000
 ```
 
 The [plugin README](../integrations/dsh/README.md#settings) lists all of them. For the service, see `memkernel serve --help`.
@@ -98,7 +95,7 @@ If the service is down or slow, dsh works as usual without memory and prints one
 | Warning | What to do |
 |---|---|
 | `cannot reach MemKernel`, `no MemKernel token` | Start `memkernel serve`. |
-| `did not answer within 2000 ms` | Raise `timeoutMs`, for example when the local models run on the CPU. |
+| `did not answer within 8000 ms` | Raise `timeoutMs`. On a CPU, use the Q8_0 models; an NVIDIA GPU or an Apple silicon Mac is much faster. |
 | `token mismatch` | `dataDir` or `port` in the settings belongs to another service. |
 | `cannot store new memories` | The extraction model fails, often because of a missing API key. |
 

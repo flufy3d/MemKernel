@@ -2,6 +2,21 @@
   "name": "dsh-memkernel",
   "version": "0.1.0",
   "description": "Long-term memory for DeepSeek Harness, backed by a local MemKernel service",
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "deepseek-harness",
+    "deepseek",
+    "memory",
+    "long-term-memory",
+    "agent-memory",
+    "local-first",
+    "memkernel"
+  ],
+  "author": "flufy3d (https://github.com/flufy3d)",
+  "homepage": "https://github.com/flufy3d/MemKernel/blob/main/docs/dsh.md",
+  "bugs": "https://github.com/flufy3d/MemKernel/issues",
+  "icon": "./icon.svg",
   "license": "MIT",
   "repository": {
     "type": "git",
@@ -22,7 +37,8 @@
   "files": [
     "locale/*.json",
     "lib",
-    "cordis.patch.yml"
+    "cordis.patch.yml",
+    "icon.svg"
   ],
   "dsh": {
     "bundle": {
@@ -30,7 +46,7 @@
     }
   },
   "engines": {
-    "dsh": ">=0.3.0-rc.4 <0.4.0-0"
+    "dsh": ">=0.3.0-rc.4 <0.5.0-0"
   },
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
@@ -43,12 +59,12 @@
     "@deepseek-ai/schemastery": "^3.20.1"
   },
   "peerDependencies": {
-    "@deepseek-ai/cordis": "^4.2.1",
-    "@deepseek-ai/dsh-agent": ">=0.3.0-rc.4 <0.4.0-0",
-    "@deepseek-ai/dsh-llm": ">=0.3.0-rc.4 <0.4.0-0",
-    "@deepseek-ai/dsh-session": ">=0.3.0-rc.4 <0.4.0-0",
-    "@deepseek-ai/dsh-system-prompt": ">=0.3.0-rc.4 <0.4.0-0",
-    "@deepseek-ai/dsh-tools": ">=0.3.0-rc.4 <0.4.0-0"
+    "@deepseek-ai/cordis": "^4.2.1 || ^4.2.2-alpha.3",
+    "@deepseek-ai/dsh-agent": ">=0.3.0-rc.4 <0.5.0-0",
+    "@deepseek-ai/dsh-llm": ">=0.3.0-rc.4 <0.5.0-0",
+    "@deepseek-ai/dsh-session": ">=0.3.0-rc.4 <0.5.0-0",
+    "@deepseek-ai/dsh-system-prompt": ">=0.3.0-rc.4 <0.5.0-0",
+    "@deepseek-ai/dsh-tools": ">=0.3.0-rc.4 <0.5.0-0"
   },
   "devDependencies": {
     "@deepseek-ai/cordis": "4.2.1",
@@ -62,5 +78,8 @@
     "@types/node": "^24.0.0",
     "typescript": "^6.0.3",
     "vitest": "^4.1.11"
+  },
+  "publishConfig": {
+    "access": "public"
   }
 }

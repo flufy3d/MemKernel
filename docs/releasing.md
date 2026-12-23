@@ -71,3 +71,13 @@ Each platform runs `test_capi` and `pytest`. It then installs the finished wheel
 CI has no GGUF models and no real GPU, so the tests that load models skip themselves. Embedding and reranking on CUDA, on Metal and on the CPU have to be checked by hand.
 
 The macOS binaries are built for macOS 14 (`MACOSX_DEPLOYMENT_TARGET` in the workflow) and carry an ad-hoc signature. They are not notarized.
+
+## The DeepSeek Harness plugin
+
+The plugin in `integrations/dsh` has its own version and goes to npm as `dsh-memkernel`. The `dsh release` workflow publishes it; npm trusts that workflow, so no token is stored.
+
+1. Run the end-to-end check described in the [plugin README](../integrations/dsh/README.md#development).
+2. Set the new version: `cd integrations/dsh && npm version 0.1.1 --no-git-tag-version`. Commit and push it.
+3. Tag it: `git tag dsh-v0.1.1 && git push origin dsh-v0.1.1`. The workflow stops if the tag and `package.json` differ.
+
+If you rename `.github/workflows/dsh-release.yml`, set up the trusted publisher again: `npm trust list dsh-memkernel`, `npm trust revoke`, then `npm trust github dsh-memkernel --file dsh-release.yml --repo flufy3d/MemKernel --allow-publish`.

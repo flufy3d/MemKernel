@@ -51,7 +51,7 @@ export interface Config {
 export const Config: z<Config> = z.object({
   port: z.number().step(1).min(1).max(65535).default(8849),
   dataDir: z.string(),
-  timeoutMs: z.number().step(1).min(1).default(2000),
+  timeoutMs: z.number().step(1).min(1).default(8000),
   maxRecalledItems: z.number().step(1).min(1).max(20).default(8),
   maxToolChars: z.number().step(1).min(0).max(50_000).default(4000),
   trustClientPrompts: z.boolean().default(false),
@@ -103,7 +103,7 @@ function memoryMessage(items: readonly MemoryItem[]): UserMessage {
 
 export function apply(ctx: Context, config: Config): void {
   const {
-    port = 8849, dataDir = defaultDataDir(), timeoutMs = 2000, maxRecalledItems = 8, maxToolChars = 4000,
+    port = 8849, dataDir = defaultDataDir(), timeoutMs = 8000, maxRecalledItems = 8, maxToolChars = 4000,
     trustClientPrompts = false,
   } = config
   const client = new MemKernelClient({ port, dataDir, timeoutMs })
