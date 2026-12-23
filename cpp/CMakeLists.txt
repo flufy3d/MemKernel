@@ -39,6 +39,13 @@ else()
     list(APPEND MK_SYS_LIBS pthread dl)
 endif()
 
+# Run-time search path that means "the directory of this binary"
+if(APPLE)
+    set(MK_RPATH_SELF "@loader_path")
+else()
+    set(MK_RPATH_SELF "$ORIGIN")
+endif()
+
 # Core object library shared by both C11 `memkernel` DLL/SO and Python `_native` extension
 set(MK_CORE_SOURCES
     src/mk_llama.cpp
@@ -117,7 +124,7 @@ else()
     )
 endif()
 
-# Shared C11 ABI library (`memkernel.dll` on Windows, `libmemkernel.so` on Linux)
+# Shared C11 ABI library (`memkernel.dll` on Windows, `libmemkernel.so` on Linux, `libmemkernel.dylib` on macOS)
 add_library(memkernel SHARED
     src/mk_capi.cpp
     $<TARGET_OBJECTS:memkernel_core>
@@ -144,8 +151,8 @@ if(MSVC)
 else()
     target_compile_options(memkernel PRIVATE -Wall -Wextra -Wno-unused-parameter)
     set_target_properties(memkernel PROPERTIES
-        BUILD_RPATH "$ORIGIN:${LLAMA_BIN_DIR}"
-        INSTALL_RPATH "$ORIGIN:${LLAMA_BIN_DIR}"
+        BUILD_RPATH "${MK_RPATH_SELF};${LLAMA_BIN_DIR}"
+        INSTALL_RPATH "${MK_RPATH_SELF};${LLAMA_BIN_DIR}"
     )
 endif()
 set_target_properties(memkernel PROPERTIES
@@ -169,7 +176,7 @@ else()
     target_link_libraries(test_capi PRIVATE pthread m)
     target_compile_options(test_capi PRIVATE -Wall -Wextra -Werror -Wpedantic)
     set_target_properties(test_capi PROPERTIES
-        BUILD_RPATH "${CMAKE_CURRENT_BINARY_DIR}:${LLAMA_BIN_DIR}"
+        BUILD_RPATH "${CMAKE_CURRENT_BINARY_DIR};${LLAMA_BIN_DIR}"
     )
 endif()
 set_target_properties(test_capi PROPERTIES
@@ -214,8 +221,8 @@ if(MK_BUILD_PYTHON)
     else()
         target_compile_options(_native PRIVATE -Wall -Wextra -Wno-unused-parameter)
         set_target_properties(_native PROPERTIES
-            BUILD_RPATH "$ORIGIN:${LLAMA_BIN_DIR}:${CMAKE_CURRENT_BINARY_DIR}"
-            INSTALL_RPATH "$ORIGIN:${LLAMA_BIN_DIR}"
+            BUILD_RPATH "${MK_RPATH_SELF};${LLAMA_BIN_DIR};${CMAKE_CURRENT_BINARY_DIR}"
+            INSTALL_RPATH "${MK_RPATH_SELF};${LLAMA_BIN_DIR}"
         )
     endif()
     set(_PY_OUT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../memkernel")
