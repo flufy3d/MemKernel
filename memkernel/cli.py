@@ -8,6 +8,7 @@ from typing import Optional
 
 from . import common as C
 from .config import MemKernelConfig, StoreConfig
+from .serve import add_arguments as add_serve_arguments, run as _cmd_serve
 from .session import MemKernelSession
 from .store import compute_layout
 from .webui import main as webui_main
@@ -111,7 +112,13 @@ def main(argv: Optional[list[str]] = None) -> int:
     p_ui.add_argument("--host", default="127.0.0.1")
     p_ui.add_argument("--port", type=int, default=8847)
 
+    p_srv = sub.add_parser("serve", help="Run the local HTTP memory service (one store per project)")
+    add_serve_arguments(p_srv)
+    p_srv.set_defaults(func=_cmd_serve)
+
     args, rest = ap.parse_known_args(argv)
+    if rest and args.cmd == "serve":
+        ap.error(f"unrecognized arguments: {' '.join(rest)}")
     if args.cmd == "ui":
         ui_args = []
         if args.config:
