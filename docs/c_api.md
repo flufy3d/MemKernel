@@ -16,7 +16,7 @@ Both platforms share the exact same source tree with completely isolated build d
 - `llama.cpp`: `build-memkernel-win` (Windows) vs `build-memkernel` (Linux/WSL)
 - `MemKernel`: `build/win` (Windows) vs `build/linux` (Linux/WSL)
 
-MemKernel requires the [`flufy3d/llama.cpp`](https://github.com/flufy3d/llama.cpp) fork, checked out next to this repo. Upstream llama.cpp lacks the per-context stream-priority API and does not compile. v1.2.0 is built and tested against this commit:
+MemKernel requires the [`flufy3d/llama.cpp`](https://github.com/flufy3d/llama.cpp) fork, checked out next to this repo. Upstream llama.cpp lacks the per-context stream-priority API and does not compile. v1.2.1 is built and tested against this commit:
 
 ```bash
 git clone https://github.com/flufy3d/llama.cpp ../llama.cpp

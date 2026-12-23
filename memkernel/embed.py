@@ -75,17 +75,22 @@ def resolve_gguf_path(spec: str) -> Path:
 
 
 def available_gguf(spec: str) -> str:
-    """`spec`, or its Q8_0 version if only that one is installed: BF16 files have no public download."""
-    if not spec.endswith("-bf16.gguf"):
+    """`spec`, or the same model in the other precision (Q8_0, BF16) if only that one is installed.
+
+    Vectors of the two precisions are nearly identical (cosine 0.999), so stores work with either.
+    """
+    swap = {"-q8_0.gguf": "-bf16.gguf", "-bf16.gguf": "-q8_0.gguf"}
+    ending = next((e for e in swap if spec.endswith(e)), None)
+    if ending is None:
         return spec
-    q8 = spec.removesuffix("-bf16.gguf") + "-q8_0.gguf"
-    for name in (spec, q8):
+    other = spec.removesuffix(ending) + swap[ending]
+    for name in (spec, other):
         try:
             resolve_gguf_path(name)
         except FileNotFoundError:
             continue
-        if name == q8:
-            warnings.warn(f"{spec} not found, using {q8} instead; scores can differ slightly", stacklevel=3)
+        if name == other:
+            warnings.warn(f"{spec} not found, using {other} instead; scores can differ slightly", stacklevel=3)
         return name
     return spec
 

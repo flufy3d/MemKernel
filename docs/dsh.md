@@ -8,7 +8,7 @@ Tested with dsh 0.3.0-rc.4, 0.3.0-rc.5 and 0.4.0-alpha.1 on Windows 11. dsh is a
 
 ## 1. Start the service
 
-Install MemKernel and its two GGUF models as described in the [README](../README.md), then:
+Install MemKernel v1.2.1 or newer and its two GGUF models as described in the [README](../README.md), then:
 
 ```bash
 export DEEPSEEK_API_KEY=...
@@ -23,8 +23,6 @@ The model named here turns conversations into short facts. Other providers:
 | `llama_cpp` | a llama.cpp server on `127.0.0.1:8080`; nothing leaves your computer |
 | `vllm` | a vLLM server on `127.0.0.1:8000`; nothing leaves your computer |
 | anything OpenAI-compatible | omit `--provider`; set `OPENAI_API_KEY`, `MEMKERNEL_BASE_URL` and `MEMKERNEL_MODEL` |
-
-MemKernel v1.2.0 does not start with only the Q8_0 models. Until the next version, copy [`configs/default_128kb.json`](../configs/default_128kb.json), change `embed_model` and `rerank_model` to the Q8_0 file names, and start the service with `--config <your copy>` instead of `--provider deepseek`.
 
 Keep it running while you use dsh. Ctrl+C writes what is still queued and stops it.
 

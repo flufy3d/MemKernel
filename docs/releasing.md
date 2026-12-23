@@ -18,8 +18,8 @@ Changes to documentation alone start no build. macOS runners can take an hour or
 ## 2. Tag
 
 ```bash
-git tag v1.2.0
-git push origin v1.2.0
+git tag v1.2.1
+git push origin v1.2.1
 ```
 
 When the workflow finishes, the draft holds four wheels, four SDK archives, the source archive and `SHA256SUMS.txt`. Nobody else can see it yet.
@@ -34,14 +34,14 @@ Windows, in the x64 Native Tools Command Prompt:
 
 ```bat
 .venv-win\Scripts\python.exe scripts\package_release.py sdk --variant cuda13-sm86_120-py312
-.venv-win\Scripts\python.exe scripts\package_release.py check dist\memkernel-1.2.0-win-x64-cuda13-sm86_120-py312.zip
+.venv-win\Scripts\python.exe scripts\package_release.py check dist\memkernel-1.2.1-win-x64-cuda13-sm86_120-py312.zip
 ```
 
 Linux / WSL2 (needs `patchelf`):
 
 ```bash
 python3.12 scripts/package_release.py sdk --variant cuda13-sm86_120-py312
-python3.12 scripts/package_release.py check dist/memkernel-1.2.0-linux-x86_64-cuda13-sm86_120-py312.tar.gz
+python3.12 scripts/package_release.py check dist/memkernel-1.2.1-linux-x86_64-cuda13-sm86_120-py312.tar.gz
 ```
 
 The text files in an archive come from the current commit and the binaries from the build directories, so check out the tag and rebuild before packaging. `--build-dir`, `--llama-bin` and `--native` select other build directories.
@@ -50,10 +50,10 @@ Collect everything in one empty directory, write the checksums again and upload:
 
 ```bash
 mkdir release
-gh release download v1.2.0 -D release
-cp dist/memkernel-1.2.0-*cuda13* release/
+gh release download v1.2.1 -D release
+cp dist/memkernel-1.2.1-*cuda13* release/
 python scripts/package_release.py checksums --out release
-gh release upload v1.2.0 release/*cuda13* release/SHA256SUMS.txt --clobber
+gh release upload v1.2.1 release/*cuda13* release/SHA256SUMS.txt --clobber
 ```
 
 ## 4. Publish
@@ -61,7 +61,7 @@ gh release upload v1.2.0 release/*cuda13* release/SHA256SUMS.txt --clobber
 Edit the notes in the draft, including what was tested and what was not, check that it lists twelve assets, then publish it on GitHub or with:
 
 ```bash
-gh release edit v1.2.0 --draft=false
+gh release edit v1.2.1 --draft=false
 ```
 
 ## What CI does and does not test

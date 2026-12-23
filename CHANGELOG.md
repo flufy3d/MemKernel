@@ -1,15 +1,18 @@
 # Changelog
 
-## Unreleased
+## v1.2.1 — 2026-12-23
+
+Prebuilt Linux ARM64 packages, and Q8_0 models by default. Existing function signatures and struct layouts are unchanged.
 
 ### Added
 - **Linux ARM64 (aarch64), CPU**: prebuilt Python 3.12 wheel and C11 SDK, built and tested on GitHub Actions. They need an ARMv8.2 CPU with dot-product and FP16 instructions. CUDA on ARM is not supported yet.
-- README section 1D: building from source on ARM64 Linux (thanks @vampcheah, #7).
+- README section 1D: building from source on Linux ARM64 (thanks @vampcheah, #7).
 - README: download links for the two Q8_0 models.
 - The DeepSeek Harness plugin installs from npm: `dsh plugin --profile web add dsh-memkernel`.
 
 ### Changed
-- If a configured BF16 model is not installed but its Q8_0 version is, the Q8_0 version is used and a warning is shown. Before, the default configs failed for anyone who only had the Q8_0 files.
+- **Q8_0 models are the default** in every preset except the benchmark one: half the download, and ready-made files exist. BF16 files have to be converted by hand; the published results were measured with them.
+- If only the Q8_0 or only the BF16 version of a model is installed, it is used and a warning is shown. In v1.2.0 the default configs and `memkernel serve` failed for anyone who only had the Q8_0 files. Existing stores work with either version.
 - On Apple silicon, single-query embedding reuses the fixed instruction prefix; the contributor measured 19.1 ms before and 10.8 ms after on an M4. The default thread count is now the number of performance cores (thanks @taxueseek, #5).
 
 ## v1.2.0 — 2026-12-23

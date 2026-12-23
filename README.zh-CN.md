@@ -108,24 +108,27 @@ RTX 5080 笔记本，Windows 11，`Q8_0` 模型：调出 8 条记忆 35.8 毫秒
 
 ### 1. 安装
 
-预编译包适用于 Python 3.12，不用装编译器。Windows 和 Linux 版用纯 CPU（AVX2），macOS 版用 Metal：
+预编译包适用于 Python 3.12，不用装编译器。Windows 和 Linux 版用纯 CPU（x86-64 需要 AVX2），macOS 版用 Metal：
 
 ```bash
 # Windows x64
-pip install https://github.com/flufy3d/MemKernel/releases/download/v1.2.0/memkernel-1.2.0-cp312-cp312-win_amd64.whl
+pip install https://github.com/flufy3d/MemKernel/releases/download/v1.2.1/memkernel-1.2.1-cp312-cp312-win_amd64.whl
 
 # Linux x86_64（glibc 2.39+，即 Ubuntu 24.04+）
-pip install https://github.com/flufy3d/MemKernel/releases/download/v1.2.0/memkernel-1.2.0-cp312-cp312-linux_x86_64.whl
+pip install https://github.com/flufy3d/MemKernel/releases/download/v1.2.1/memkernel-1.2.1-cp312-cp312-linux_x86_64.whl
+
+# Linux ARM64（ARMv8.2，要有 dot product 和 FP16 指令；glibc 2.39+）
+pip install https://github.com/flufy3d/MemKernel/releases/download/v1.2.1/memkernel-1.2.1-cp312-cp312-linux_aarch64.whl
 
 # macOS 14+，Apple 芯片
-pip install https://github.com/flufy3d/MemKernel/releases/download/v1.2.0/memkernel-1.2.0-cp312-cp312-macosx_14_0_arm64.whl
+pip install https://github.com/flufy3d/MemKernel/releases/download/v1.2.1/memkernel-1.2.1-cp312-cp312-macosx_14_0_arm64.whl
 
 # 验证安装
 memkernel layout --kb 32 128 512 1024
 memkernel audit
 ```
 
-要用 NVIDIA 显卡加速，或嵌入 C/C++/Rust 程序，到 [Release 页面](https://github.com/flufy3d/MemKernel/releases/tag/v1.2.0)下载对应的 SDK 包。从源码编译需要 [`flufy3d/llama.cpp`](https://github.com/flufy3d/llama.cpp) 分支，步骤见[英文 README](README.md#1a-native-windows-msvc-2022--cuda--ninja--zero-wsl-dependency)，Mac 看 [1C 节](README.md#1c-macos-on-apple-silicon-metal--ninja)。
+要用 NVIDIA 显卡加速，或嵌入 C/C++/Rust 程序，到 [Release 页面](https://github.com/flufy3d/MemKernel/releases/tag/v1.2.1)下载对应的 SDK 包。从源码编译需要 [`flufy3d/llama.cpp`](https://github.com/flufy3d/llama.cpp) 分支，步骤见[英文 README](README.md#1a-native-windows-msvc-2022--cuda--ninja--zero-wsl-dependency)，Mac 看 [1C 节](README.md#1c-macos-on-apple-silicon-metal--ninja)。
 
 ### 2. 放好模型
 
@@ -143,7 +146,7 @@ curl -L -o qwen3-reranker-0.6b-q8_0.gguf https://huggingface.co/ggml-org/Qwen3-R
 - Linux：`~/.cache/memkernel/models`
 - 仓库里的 `data/models`
 
-多数配置默认用精度更高的 BF16 版，需要自己用 llama.cpp 的 `convert_hf_to_gguf.py` 从原版模型转换。v1.2.0 之后的版本找不到 BF16 时会自动改用 Q8；**v1.2.0 及更早版本**要把配置里的 `embed_model` 和 `rerank_model` 改成上面的 Q8 文件名。
+默认就用 Q8。BF16 版大一倍，要自己用 llama.cpp 的 `convert_hf_to_gguf.py` 从原版模型转换；只有跑分配置还用它，因为公布的分数是用 BF16 测的。两种只装了一种时，会自动用已有的那种并给出提示。以前存下的记忆库两种都能用。
 
 ### 3. 选配置
 

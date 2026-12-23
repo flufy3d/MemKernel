@@ -35,16 +35,28 @@ def test_all_configs_load_with_llama_cpp_backend():
         assert cfg.retrieval.rerank_model.endswith(".gguf")
 
 
-def test_missing_bf16_model_falls_back_to_q8(tmp_path, monkeypatch, recwarn):
+@pytest.mark.parametrize("wanted, other", [("bf16", "q8_0"), ("q8_0", "bf16")])
+def test_missing_model_falls_back_to_other_precision(tmp_path, monkeypatch, recwarn, wanted, other):
     monkeypatch.setenv("MEMKERNEL_MODEL_DIR", str(tmp_path))
-    assert available_gguf("fake-bf16.gguf") == "fake-bf16.gguf"  # neither exists: the error names the configured file
-    (tmp_path / "fake-q8_0.gguf").touch()
+    spec = f"fake-{wanted}.gguf"
+    assert available_gguf(spec) == spec  # neither exists: the error names the configured file
+    (tmp_path / f"fake-{other}.gguf").touch()
     assert not recwarn
-    with pytest.warns(UserWarning, match="using fake-q8_0.gguf"):
-        emb = LlamaCppEmbedder("fake-bf16.gguf", cache_dir=tmp_path / "cache")
-    assert emb.cache_dir.name == "emb_fake-q8_0"  # never mixes vectors of two models in one cache
-    (tmp_path / "fake-bf16.gguf").touch()
-    assert available_gguf("fake-bf16.gguf") == "fake-bf16.gguf"
+    with pytest.warns(UserWarning, match=f"using fake-{other}.gguf"):
+        emb = LlamaCppEmbedder(spec, cache_dir=tmp_path / "cache")
+    assert emb.cache_dir.name == f"emb_fake-{other}"  # never mixes vectors of two models in one cache
+    (tmp_path / spec).touch()
+    assert available_gguf(spec) == spec
+
+
+def test_presets_default_to_downloadable_models():
+    """Q8_0 files have public downloads, BF16 files do not. Only the benchmark preset keeps BF16."""
+    for path in (ROOT / "configs").glob("*.json"):
+        cfg = MemKernelConfig.from_file(path).retrieval
+        ending = "-bf16.gguf" if path.name.startswith("benchmark_") else "-q8_0.gguf"
+        assert cfg.embed_model.endswith(ending) and cfg.rerank_model.endswith(ending), path.name
+    cfg = MemKernelConfig.from_preset(128).retrieval
+    assert cfg.embed_model.endswith("-q8_0.gguf") and cfg.rerank_model.endswith("-q8_0.gguf")
 
 
 def test_no_pytorch_import_in_memkernel_embed():

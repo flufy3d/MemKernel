@@ -110,7 +110,7 @@ None of them has a voiceover; the on-screen text carries the story.
 
 ## Official Benchmark Results (v1.0.0 · Ring-0 engine, Strict 128 KB, `deepseek-v4.1-flash`)
 
-Full breakdown and ablations in [`docs/v05_ring0_math.md`](docs/v05_ring0_math.md). Measured on the v0.5 Ring-0 engine and carried unchanged into the v1.0.0 release; the full benchmarks were not re-run for v1.1.0 or v1.2.0.
+Full breakdown and ablations in [`docs/v05_ring0_math.md`](docs/v05_ring0_math.md). Measured on the v0.5 Ring-0 engine and carried unchanged into the v1.0.0 release; the full benchmarks were not re-run for v1.1.0, v1.2.0 or v1.2.1.
 
 ### 1. LoCoMo Full 10 Dialogues (1,986 QAs, Strict 128 KB)
 
@@ -192,29 +192,32 @@ Inspect exact 5-zone allocations for any capacity tier with `memkernel layout`:
 
 ---
 
-## Quickstart (Prebuilt `v1.2.0` Releases or Source Build)
+## Quickstart (Prebuilt `v1.2.1` Releases or Source Build)
 
-### 0. Fast Deploy from GitHub Releases (`v1.2.0` — Zero Compiler Required)
+### 0. Fast Deploy from GitHub Releases (`v1.2.1` — Zero Compiler Required)
 
-**Windows. Linux. macOS. One wheel. No compiler.** Prebuilt binaries for **Windows x64** and **Linux x86_64** (both zero-CUDA universal **CPU AVX2** and **CUDA 13.0**) and **macOS arm64** (**Metal**) are attached to the [`v1.2.0` Release](https://github.com/flufy3d/MemKernel/releases/tag/v1.2.0):
+**Windows. Linux. macOS. One wheel. No compiler.** Prebuilt binaries for **Windows x64** and **Linux x86_64** (both zero-CUDA universal **CPU AVX2** and **CUDA 13.0**), **Linux ARM64** (**CPU**) and **macOS arm64** (**Metal**) are attached to the [`v1.2.1` Release](https://github.com/flufy3d/MemKernel/releases/tag/v1.2.1):
 
 ```bash
-# Python 3.12 self-contained wheels: CPU AVX2 on Windows and Linux, Metal on macOS (zero CUDA / zero Visual Studio / zero LD_LIBRARY_PATH)
+# Python 3.12 self-contained wheels: CPU on Windows and Linux (AVX2 on x86-64), Metal on macOS (zero CUDA / zero Visual Studio / zero LD_LIBRARY_PATH)
 # Windows x64:
-pip install https://github.com/flufy3d/MemKernel/releases/download/v1.2.0/memkernel-1.2.0-cp312-cp312-win_amd64.whl
+pip install https://github.com/flufy3d/MemKernel/releases/download/v1.2.1/memkernel-1.2.1-cp312-cp312-win_amd64.whl
 
 # Linux x86_64 (glibc 2.39+ / Ubuntu 24.04+):
-pip install https://github.com/flufy3d/MemKernel/releases/download/v1.2.0/memkernel-1.2.0-cp312-cp312-linux_x86_64.whl
+pip install https://github.com/flufy3d/MemKernel/releases/download/v1.2.1/memkernel-1.2.1-cp312-cp312-linux_x86_64.whl
+
+# Linux ARM64 (ARMv8.2 with dot product and FP16, glibc 2.39+):
+pip install https://github.com/flufy3d/MemKernel/releases/download/v1.2.1/memkernel-1.2.1-cp312-cp312-linux_aarch64.whl
 
 # macOS 14+ on Apple silicon:
-pip install https://github.com/flufy3d/MemKernel/releases/download/v1.2.0/memkernel-1.2.0-cp312-cp312-macosx_14_0_arm64.whl
+pip install https://github.com/flufy3d/MemKernel/releases/download/v1.2.1/memkernel-1.2.1-cp312-cp312-macosx_14_0_arm64.whl
 
 # Verify install immediately (pure-CPU self-test & elegance audit):
 memkernel layout --kb 32 128 512 1024
 memkernel audit
 ```
 
-For **RTX GPU acceleration (CUDA 13.0, SM 86/120)** or **C/C++/Rust embedding**, download the matching SDK archive (`memkernel-1.2.0-{win-x64,linux-x86_64}-{cpu,cuda13-sm86_120-py312}.{zip,tar.gz}`, or `memkernel-1.2.0-macos-arm64-metal.tar.gz`) from the release page, or build from source below for other Python versions / CUDA architectures.
+For **RTX GPU acceleration (CUDA 13.0, SM 86/120)** or **C/C++/Rust embedding**, download the matching SDK archive (`memkernel-1.2.1-{win-x64,linux-x86_64}-{cpu,cuda13-sm86_120-py312}.{zip,tar.gz}`, `memkernel-1.2.1-linux-aarch64-cpu.tar.gz` or `memkernel-1.2.1-macos-arm64-metal.tar.gz`) from the release page, or build from source below for other Python versions / CUDA architectures.
 
 ---
 
@@ -321,7 +324,7 @@ The first run compiles the Metal shaders and can take several seconds. CPU affin
 
 ### 1D. Linux on ARM64 (aarch64) — CPU only
 
-v1.2.0 has no `linux_aarch64` wheel, but the CPU build works from source (verified on an NVIDIA DGX Spark, Ubuntu 24.04, GCC 13). CUDA on ARM is not supported or tested yet. Leave out the AVX/CUDA flags from 1B and build with `GGML_NATIVE=ON`:
+The prebuilt wheel in section 0 covers Python 3.12. For other versions, build from source (verified on an NVIDIA DGX Spark, Ubuntu 24.04, GCC 13). CUDA on ARM is not supported or tested yet. Leave out the AVX/CUDA flags from 1B and build with `GGML_NATIVE=ON`:
 
 ```bash
 # 0. Get the llama.cpp fork next to this repo (same pinned commit as 1B)
@@ -372,7 +375,7 @@ Keep these file names and place both files in any of the automatic search paths 
 3. `%LOCALAPPDATA%\memkernel\models` (Windows) / `~/.cache/memkernel/models` (Linux & Windows)
 4. `<repo>/data/models` or `<cwd>/data/models`
 
-Most presets ask for the BF16 versions (`qwen3-embedding-0.6b-bf16.gguf`, `qwen3-reranker-0.6b-bf16.gguf`), which you have to convert from the original models yourself with llama.cpp's `convert_hf_to_gguf.py`. After v1.2.0, MemKernel uses the Q8_0 files when the BF16 ones are missing. **With v1.2.0 or older**, change `embed_model` and `rerank_model` in your config to the Q8_0 names.
+Q8_0 is the default. The BF16 versions (`qwen3-embedding-0.6b-bf16.gguf`, `qwen3-reranker-0.6b-bf16.gguf`) are twice as large and have to be converted from the original models with llama.cpp's `convert_hf_to_gguf.py`; the benchmark preset uses them, because the published results were measured with them. If only one version is installed, MemKernel uses it and shows a warning. Existing stores work with either.
 
 Copy `.env.example` to `.env` (git-ignored) and pick any preset in [`configs/`](configs/):
 - `configs/default_128kb.json` — Recommended 128 KB with DeepSeek / OpenAI-compatible API

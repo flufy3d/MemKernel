@@ -21,8 +21,8 @@ from typing import Iterable, Optional
 MIN_CAPACITY_KB = 32
 MIN_CAPACITY_BYTES = MIN_CAPACITY_KB * 1024
 
-DEFAULT_EMBED_MODEL = "qwen3-embedding-0.6b-bf16.gguf"
-DEFAULT_RERANK_MODEL = "qwen3-reranker-0.6b-bf16.gguf"
+DEFAULT_EMBED_MODEL = "qwen3-embedding-0.6b-q8_0.gguf"
+DEFAULT_RERANK_MODEL = "qwen3-reranker-0.6b-q8_0.gguf"
 EMBED_FULL_DIM = 1024
 EMBED_DIM = 128
 EMBED_QUERY_TASK = "Given a question, retrieve the stored memory notes that answer it"
