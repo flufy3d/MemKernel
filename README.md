@@ -38,6 +38,10 @@ Everyone is racing to a bigger context window. We went the other way: 128 KB. Ki
 - On 19 real coding tasks MemKernel solved 12, the same as no memory at all, against 11 for full history and 10 for naive RAG. On the 8 tasks all four solved, it used 49.2% fewer input tokens than full history.
 - These are our own runs. See the [full results](#official-benchmark-results-v100--ring-0-engine-strict-128-kb-deepseek-v41-flash) and the [benchmark code](benchmarks/README.md).
 
+## Used in
+
+**[EchoBridge](https://github.com/flufy3d/EchoBridge)**, our own self-hosted realtime voice AI engine, runs MemKernel inside the same C++ process as its speech recognition and speech synthesis. All of its local models fit on one 8 GB RTX 3070, with the main LLM in the cloud. Adding long-term memory moved the median time to first audio from 45.7 ms to 47.0 ms, and after a restart it answered 8 of 8 questions about earlier conversations ([test details, in Chinese](https://github.com/flufy3d/EchoBridge/blob/main/docs/MEMKERNEL.md)).
+
 ---
 
 ## Why MemKernel?

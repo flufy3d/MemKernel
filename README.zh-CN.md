@@ -38,6 +38,10 @@ C++ 编写，不用数据库，不用 PyTorch。Windows 和 Linux 都能跑，�
 - 19 个真实编程任务，MemKernel 解决 12 个，和无记忆持平；完整记录 11 个，普通 RAG 10 个。四组都解决的 8 个任务里，输入 Token 比完整记录少 49.2%。
 - 以上都是项目自测，见[跑分](#跑分)和[测试代码](benchmarks/README.md)。
 
+## 谁在用
+
+**[EchoBridge](https://github.com/flufy3d/EchoBridge)** 是我们自己的自托管实时语音 AI 引擎，MemKernel 和语音识别、语音合成跑在同一个 C++ 进程里。本地模型一张 8 GB 的 RTX 3070 就能装下，主力 LLM 走云端。加上长期记忆后，首音延迟中位数从 45.7 毫秒变成 47.0 毫秒；重启后再问之前聊过的事，8 题全对（[测试细节](https://github.com/flufy3d/EchoBridge/blob/main/docs/MEMKERNEL.md)）。
+
 ---
 
 ## 工作原理
