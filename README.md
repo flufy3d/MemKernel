@@ -26,7 +26,7 @@ What it fixes:
 - **New chat, explain it all again.** Preferences and project rules carry over to every new chat.
 - **Fixed yesterday, wrong again today.** New decisions replace old ones, and tool output can never overwrite your rules.
 
-It is written in C++, needs no database and no PyTorch, and runs on Windows and Linux, on CPU or an NVIDIA GPU. It also builds on Apple silicon Macs, where [Metal still needs testing on real hardware](#1c-macos-on-apple-silicon-metal--ninja). It works with DeepSeek, OpenAI-compatible APIs, llama.cpp and vLLM. The store can be set from 32 KB to 4 MB.
+It is written in C++, needs no database and no PyTorch, and runs on Windows and Linux, on CPU or an NVIDIA GPU. It also runs on Apple silicon Macs, where [Metal still needs testing on real hardware](#1c-macos-on-apple-silicon-metal--ninja). It works with DeepSeek, OpenAI-compatible APIs, llama.cpp and vLLM. The store can be set from 32 KB to 4 MB.
 
 Everyone is racing to a bigger context window. We went the other way: 128 KB. Kilobytes, not tokens.
 
@@ -44,7 +44,7 @@ Everyone is racing to a bigger context window. We went the other way: 128 KB. Ki
 
 ## Use it in DeepSeek Harness
 
-`memkernel serve` and the plugin in [`integrations/dsh`](integrations/dsh) give [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (`dsh`) a long-term memory per project. What you say in one session is recalled in later ones, without asking. Only what you typed yourself is trusted as yours. Setup, and what leaves your computer: [docs/dsh.md](docs/dsh.md). It is not in the v1.1.0 packages, so build from source for now.
+`memkernel serve` and the plugin in [`integrations/dsh`](integrations/dsh) give [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (`dsh`) a long-term memory per project. What you say in one session is recalled in later ones, without asking. Only what you typed yourself is trusted as yours. Setup, and what leaves your computer: [docs/dsh.md](docs/dsh.md).
 
 ---
 
@@ -110,7 +110,7 @@ None of them has a voiceover; the on-screen text carries the story.
 
 ## Official Benchmark Results (v1.0.0 · Ring-0 engine, Strict 128 KB, `deepseek-v4.1-flash`)
 
-Full breakdown and ablations in [`docs/v05_ring0_math.md`](docs/v05_ring0_math.md). Measured on the v0.5 Ring-0 engine and carried unchanged into the v1.0.0 release; the full benchmarks were not re-run for v1.1.0.
+Full breakdown and ablations in [`docs/v05_ring0_math.md`](docs/v05_ring0_math.md). Measured on the v0.5 Ring-0 engine and carried unchanged into the v1.0.0 release; the full benchmarks were not re-run for v1.1.0 or v1.2.0.
 
 ### 1. LoCoMo Full 10 Dialogues (1,986 QAs, Strict 128 KB)
 
@@ -192,26 +192,29 @@ Inspect exact 5-zone allocations for any capacity tier with `memkernel layout`:
 
 ---
 
-## Quickstart (Prebuilt `v1.1.0` Releases or Source Build)
+## Quickstart (Prebuilt `v1.2.0` Releases or Source Build)
 
-### 0. Fast Deploy from GitHub Releases (`v1.1.0` — Zero Compiler Required)
+### 0. Fast Deploy from GitHub Releases (`v1.2.0` — Zero Compiler Required)
 
-**Windows. Linux. One wheel. No compiler.** Prebuilt binaries for **Windows x64** and **Linux x86_64** (both zero-CUDA universal **CPU AVX2** and **CUDA 13.0**) are attached to the [`v1.1.0` Release](https://github.com/flufy3d/MemKernel/releases/tag/v1.1.0):
+**Windows. Linux. macOS. One wheel. No compiler.** Prebuilt binaries for **Windows x64** and **Linux x86_64** (both zero-CUDA universal **CPU AVX2** and **CUDA 13.0**) and **macOS arm64** (**Metal**) are attached to the [`v1.2.0` Release](https://github.com/flufy3d/MemKernel/releases/tag/v1.2.0):
 
 ```bash
-# Python 3.12 self-contained CPU AVX2 wheels (zero CUDA / zero Visual Studio / zero LD_LIBRARY_PATH)
+# Python 3.12 self-contained wheels: CPU AVX2 on Windows and Linux, Metal on macOS (zero CUDA / zero Visual Studio / zero LD_LIBRARY_PATH)
 # Windows x64:
-pip install https://github.com/flufy3d/MemKernel/releases/download/v1.1.0/memkernel-1.1.0-cp312-cp312-win_amd64.whl
+pip install https://github.com/flufy3d/MemKernel/releases/download/v1.2.0/memkernel-1.2.0-cp312-cp312-win_amd64.whl
 
 # Linux x86_64 (glibc 2.39+ / Ubuntu 24.04+):
-pip install https://github.com/flufy3d/MemKernel/releases/download/v1.1.0/memkernel-1.1.0-cp312-cp312-linux_x86_64.whl
+pip install https://github.com/flufy3d/MemKernel/releases/download/v1.2.0/memkernel-1.2.0-cp312-cp312-linux_x86_64.whl
+
+# macOS 14+ on Apple silicon:
+pip install https://github.com/flufy3d/MemKernel/releases/download/v1.2.0/memkernel-1.2.0-cp312-cp312-macosx_14_0_arm64.whl
 
 # Verify install immediately (pure-CPU self-test & elegance audit):
 memkernel layout --kb 32 128 512 1024
 memkernel audit
 ```
 
-For **RTX GPU acceleration (CUDA 13.0, SM 86/120)** or **C/C++/Rust embedding**, download the matching SDK archive (`memkernel-1.1.0-{win-x64,linux-x86_64}-{cpu,cuda13-sm86_120-py312}.{zip,tar.gz}`) from the release page, or build from source below for other Python versions / CUDA architectures.
+For **RTX GPU acceleration (CUDA 13.0, SM 86/120)** or **C/C++/Rust embedding**, download the matching SDK archive (`memkernel-1.2.0-{win-x64,linux-x86_64}-{cpu,cuda13-sm86_120-py312}.{zip,tar.gz}`, or `memkernel-1.2.0-macos-arm64-metal.tar.gz`) from the release page, or build from source below for other Python versions / CUDA architectures.
 
 ---
 
@@ -281,7 +284,7 @@ pytest
 
 ### 1C. macOS on Apple silicon (Metal + Ninja)
 
-GitHub Actions builds and tests this on every change, but without models or a physical GPU. A [community fork](https://github.com/flufy3d/MemKernel/issues/2) runs the real models with Metal on an M4, but this repository's own build has not been tried on a physical Mac yet; [reports are welcome](https://github.com/flufy3d/MemKernel/issues). The next release will include a prebuilt wheel.
+GitHub Actions builds and tests this on every change, but without models or a physical GPU. A [community fork](https://github.com/flufy3d/MemKernel/issues/2) runs the real models with Metal on an M4, but this repository's own build has not been tried on a physical Mac yet; [reports are welcome](https://github.com/flufy3d/MemKernel/issues).
 
 ```bash
 # 0. Xcode command line tools, CMake, Ninja, Python 3.10+, and the llama.cpp fork next to this repo

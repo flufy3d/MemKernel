@@ -26,7 +26,7 @@
 - **换个窗口，又得从头交代。** 个人偏好和项目规则跨对话保留。
 - **昨天刚纠正，今天又犯。** 新决定会盖掉旧决定，工具输出改不了你定的规则。
 
-C++ 编写，不用数据库，不用 PyTorch。Windows 和 Linux 都能跑，纯 CPU 或 NVIDIA 显卡都行；Apple 芯片的 Mac 可以从源码编译，Metal 版还需要真机测试。支持 DeepSeek、OpenAI 兼容接口、llama.cpp 和 vLLM，记忆库可以从 32 KB 配到 4 MB。
+C++ 编写，不用数据库，不用 PyTorch。Windows 和 Linux 都能跑，纯 CPU 或 NVIDIA 显卡都行；Apple 芯片的 Mac 也有安装包，不过 Metal 版还需要真机测试。支持 DeepSeek、OpenAI 兼容接口、llama.cpp 和 vLLM，记忆库可以从 32 KB 配到 4 MB。
 
 大家都在卷更大的上下文，我们反着来：128 KB。是 KB，不是 Token。
 
@@ -44,7 +44,7 @@ C++ 编写，不用数据库，不用 PyTorch。Windows 和 Linux 都能跑，�
 
 ## 接入 DeepSeek Harness
 
-用 `memkernel serve` 加上 [`integrations/dsh`](integrations/dsh) 里的插件，[DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（`dsh`）就有了按项目分开的长期记忆：这次说过的话，下次新开会话会自动想起来。只有你亲手输入的内容才算你说的。安装步骤和哪些内容会发到外面，见 [`docs/dsh.md`](docs/dsh.md)（英文）。v1.1.0 的安装包里还没有这个功能，目前要从源码编译。
+用 `memkernel serve` 加上 [`integrations/dsh`](integrations/dsh) 里的插件，[DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（`dsh`）就有了按项目分开的长期记忆：这次说过的话，下次新开会话会自动想起来。只有你亲手输入的内容才算你说的。安装步骤和哪些内容会发到外面，见 [`docs/dsh.md`](docs/dsh.md)（英文）。
 
 ---
 
@@ -108,21 +108,24 @@ RTX 5080 笔记本，Windows 11，`Q8_0` 模型：调出 8 条记忆 35.8 毫秒
 
 ### 1. 安装
 
-预编译包适用于 Python 3.12，纯 CPU（AVX2），不用装编译器：
+预编译包适用于 Python 3.12，不用装编译器。Windows 和 Linux 版用纯 CPU（AVX2），macOS 版用 Metal：
 
 ```bash
 # Windows x64
-pip install https://github.com/flufy3d/MemKernel/releases/download/v1.1.0/memkernel-1.1.0-cp312-cp312-win_amd64.whl
+pip install https://github.com/flufy3d/MemKernel/releases/download/v1.2.0/memkernel-1.2.0-cp312-cp312-win_amd64.whl
 
 # Linux x86_64（glibc 2.39+，即 Ubuntu 24.04+）
-pip install https://github.com/flufy3d/MemKernel/releases/download/v1.1.0/memkernel-1.1.0-cp312-cp312-linux_x86_64.whl
+pip install https://github.com/flufy3d/MemKernel/releases/download/v1.2.0/memkernel-1.2.0-cp312-cp312-linux_x86_64.whl
+
+# macOS 14+，Apple 芯片
+pip install https://github.com/flufy3d/MemKernel/releases/download/v1.2.0/memkernel-1.2.0-cp312-cp312-macosx_14_0_arm64.whl
 
 # 验证安装
 memkernel layout --kb 32 128 512 1024
 memkernel audit
 ```
 
-要用 NVIDIA 显卡加速，或嵌入 C/C++/Rust 程序，到 [Release 页面](https://github.com/flufy3d/MemKernel/releases/tag/v1.1.0)下载对应的 SDK 包。从源码编译需要 [`flufy3d/llama.cpp`](https://github.com/flufy3d/llama.cpp) 分支，步骤见[英文 README](README.md#1a-native-windows-msvc-2022--cuda--ninja--zero-wsl-dependency)，Mac 看 [1C 节](README.md#1c-macos-on-apple-silicon-metal--ninja)。
+要用 NVIDIA 显卡加速，或嵌入 C/C++/Rust 程序，到 [Release 页面](https://github.com/flufy3d/MemKernel/releases/tag/v1.2.0)下载对应的 SDK 包。从源码编译需要 [`flufy3d/llama.cpp`](https://github.com/flufy3d/llama.cpp) 分支，步骤见[英文 README](README.md#1a-native-windows-msvc-2022--cuda--ninja--zero-wsl-dependency)，Mac 看 [1C 节](README.md#1c-macos-on-apple-silicon-metal--ninja)。
 
 ### 2. 放好模型
 

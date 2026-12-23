@@ -1,10 +1,12 @@
 # Changelog
 
-## Unreleased
+## v1.2.0 — 2026-12-23
+
+DeepSeek Harness support, the first macOS packages, and automated builds. Existing v1.1.0 function signatures and struct layouts are unchanged.
 
 ### Added
 - **DeepSeek Harness**: `memkernel serve`, a local memory service with one store per project, and a dsh plugin in `integrations/dsh` that recalls and writes memory automatically. Tested with dsh 0.3.0-rc.4. See [docs/dsh.md](docs/dsh.md).
-- **macOS arm64 (Metal)**: builds from source on Apple silicon, for macOS 14+. This build has not been tried on a physical Mac yet.
+- **macOS arm64 (Metal)**: prebuilt Python 3.12 wheel and C11 SDK for macOS 14+ on Apple silicon. This build has not been tried on a physical Mac yet.
 - **Automated builds**: GitHub Actions builds, tests and packages Windows x64 CPU, Linux x86_64 CPU and macOS arm64 Metal. CUDA packages are still built and tested by hand. See [docs/releasing.md](docs/releasing.md).
 - **Python**: `MemKernelSession.flush()`, `write_error_count`, `last_write_error` and `turns_since_sleep`.
 
