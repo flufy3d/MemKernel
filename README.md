@@ -2,7 +2,7 @@
 
 **128 KB of memory cut DeepSeek's input tokens by 98.6%. Same score.**
 
-[English](#in-plain-words) · [中文](#中文介绍)
+**English** · [中文](README.zh-CN.md)
 
 | Watch | Language | Length |
 |---|---|---|
@@ -38,43 +38,11 @@ Everyone is racing to a bigger context window. We went the other way: 128 KB. Ki
 - On 19 real coding tasks MemKernel solved 12, the same as no memory at all, against 11 for full history and 10 for naive RAG. On the 8 tasks all four solved, it used 49.2% fewer input tokens than full history.
 - These are our own runs. See the [full results](#official-benchmark-results-v100--ring-0-engine-strict-128-kb-deepseek-v41-flash) and the [benchmark code](benchmarks/README.md).
 
-## 中文介绍
-
-**128 KB 记忆，让 DeepSeek 少读 98.6% 的输入 Token，分数一样。**
-
-问 AI 一个旧问题，它会把聊天记录从头读一遍。MemKernel 给它单独配一个固定大小的记忆库，只调出这一问用得上的内容。
-
-| 100 道长期记忆题，DeepSeek V4.1 Flash | 答对 | 平均每题输入 Token |
-|---|---:|---:|
-| 完整聊天记录 | 73 | 108,106 |
-| **MemKernel（128 KB）** | **73** | **1,567** |
-
-它解决的问题：
-
-- **聊得越久，账单越长。** 历史再长，每轮也只带约 1.2–1.6K Token。
-- **上下文一压缩，细节全没了。** 端口、路径、规则按原样记下，不会揉成一段摘要。
-- **换个窗口，又得从头交代。** 个人偏好和项目规则跨对话保留。
-- **昨天刚纠正，今天又犯。** 新决定会盖掉旧决定，工具输出改不了你定的规则。
-
-C++ 编写，不用数据库，不用 PyTorch。Windows 和 Linux 都能跑，纯 CPU 或 NVIDIA 显卡都行。支持 DeepSeek、OpenAI 兼容接口、llama.cpp 和 vLLM，记忆库可以从 32 KB 配到 4 MB。
-
-大家都在卷更大的上下文，我们反着来：128 KB。是 KB，不是 Token。
-
-**说明**
-
-- 128 KB 只算记忆库，向量和重排模型另外运行（用显卡时两个模型共占 1.71 GB 显存）。
-- Token 指回答时的输入，后台写入记忆另有模型调用。
-- LongMemEval-S 完整 500 题，MemKernel 是 67.8%；完整聊天记录只在抽样 100 题上测过。
-- 19 个真实编程任务，MemKernel 解决 12 个，和无记忆持平；完整记录 11 个，普通 RAG 10 个。四组都解决的 8 个任务里，输入 Token 比完整记录少 49.2%。
-- 以上都是项目自测，见[完整结果](#official-benchmark-results-v100--ring-0-engine-strict-128-kb-deepseek-v41-flash)和[测试代码](benchmarks/README.md)。
-
 ---
 
 ## Why MemKernel?
 
 **Memory as an operating system.** A configurable fixed-byte semantic paging memory kernel with unified Ring-0 math and hardware-enforced trust isolation (`U > T > A`) for frontier LLM agents.
-
-*面向强基座智能体的可配置定长语义分页记忆内核（v1.0.0 · Ring-0 数学引擎）：把记忆当作操作系统。128 KB 是默认，不是上限。*
 
 > **A longer context window is not a longer story.**
 
@@ -125,7 +93,7 @@ flowchart LR
 ## Films
 
 - [**128 KB of memory, same score**](https://youtu.be/o7AsRiQhuhg) (YouTube, English, 1:24): the idea, the numbers and what is new since v1.0.0
-- [**128 KB 记忆，分数一样**](https://www.bilibili.com/video/BV1arUmz8EYC) (Bilibili，中文，1:24)：同一支片子的中文版
+- [**128 KB 记忆，分数一样**](https://www.bilibili.com/video/BV1arUmz8EYC) (Bilibili, Chinese, 1:24): the same film in Chinese
 - [**MemKernel v1.0.0 launch film**](https://youtu.be/4ENut2K-vUY) (YouTube, English, 3:11): the four failures above, the Ring-0 engine, the measurements and a quickstart
 
 None of them has a voiceover; the on-screen text carries the story.
@@ -350,7 +318,7 @@ python scripts/bench_inference.py
 
 ## Benchmarks & Documentation
 
-- **Films**: [English, 1:24](https://youtu.be/o7AsRiQhuhg) · [中文，1:24](https://www.bilibili.com/video/BV1arUmz8EYC) · [v1.0.0 launch film, 3:11](https://youtu.be/4ENut2K-vUY)
+- **Films**: [English, 1:24](https://youtu.be/o7AsRiQhuhg) · [Chinese, 1:24](https://www.bilibili.com/video/BV1arUmz8EYC) · [v1.0.0 launch film, 3:11](https://youtu.be/4ENut2K-vUY)
 - [`docs/v05_ring0_math.md`](docs/v05_ring0_math.md) — v0.5 Ring-0 mathematical architecture & official LoCoMo Full-10 / LongMemEval-S pilot100 & Full-500 report
 - [`docs/industry_comparison.md`](docs/industry_comparison.md) — Industry comparison on LoCoMo & LongMemEval-S under strict 128 KB fixed-byte constraints vs. unbounded memory systems (Mem0, Zep, EverMemOS, etc.)
 - [`docs/c_api.md`](docs/c_api.md) — Pure-C11 ABI reference, host model provider modes, and Windows/Linux build & link guide
