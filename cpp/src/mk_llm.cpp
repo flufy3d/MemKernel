@@ -119,7 +119,7 @@ std::wstring build_winhttp_headers(const std::vector<std::string> & hdr_lines) {
     return out;
 }
 #else
-// ================================================================ Dynamic libcurl.so.4 loader
+// ================================================================ Dynamic libcurl loader
 // Standard frozen ABI values from <curl/curl.h>
 constexpr int kCurlGlobalDefault         = 3;
 constexpr int kCurleOk                   = 0;
@@ -162,13 +162,18 @@ struct CurlApi {
 private:
     static CurlApi load() {
         CurlApi a;
+#ifdef __APPLE__
+        // The system copy lives in the dyld shared cache: dlopen finds it although no file exists on disk.
+        static const char * const kLibs[] = {"/usr/lib/libcurl.4.dylib", "libcurl.4.dylib", "libcurl.dylib"};
+#else
         static const char * const kLibs[] = {"libcurl.so.4", "libcurl.so", "libcurl-gnutls.so.4"};
+#endif
         for (const char * name : kLibs) {
             a.handle = dlopen(name, RTLD_LAZY | RTLD_LOCAL);
             if (a.handle) break;
         }
         if (!a.handle) {
-            throw LLMRequestError("failed to dlopen libcurl.so.4 for HTTPS LLM requests");
+            throw LLMRequestError("failed to load the libcurl shared library needed for LLM HTTP(S) requests");
         }
         auto load_sym = [&](const char * sym) {
             void * p = dlsym(a.handle, sym);
