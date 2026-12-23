@@ -106,7 +106,7 @@ None of them has a voiceover; the on-screen text carries the story.
 
 ## Official Benchmark Results (v1.0.0 · Ring-0 engine, Strict 128 KB, `deepseek-v4.1-flash`)
 
-Full breakdown and ablations in [`docs/v05_ring0_math.md`](docs/v05_ring0_math.md). Measured on the v0.5 Ring-0 engine and carried unchanged into the v1.0.0 release.
+Full breakdown and ablations in [`docs/v05_ring0_math.md`](docs/v05_ring0_math.md). Measured on the v0.5 Ring-0 engine and carried unchanged into the v1.0.0 release; the full benchmarks were not re-run for v1.1.0.
 
 ### 1. LoCoMo Full 10 Dialogues (1,986 QAs, Strict 128 KB)
 
@@ -188,26 +188,26 @@ Inspect exact 5-zone allocations for any capacity tier with `memkernel layout`:
 
 ---
 
-## Quickstart (Prebuilt `v1.0.0` Releases or Source Build)
+## Quickstart (Prebuilt `v1.1.0` Releases or Source Build)
 
-### 0. Fast Deploy from GitHub Releases (`v1.0.0` — Zero Compiler Required)
+### 0. Fast Deploy from GitHub Releases (`v1.1.0` — Zero Compiler Required)
 
-**Windows. Linux. One wheel. No compiler.** Prebuilt binaries for **Windows x64** and **Linux x86_64** (both zero-CUDA universal **CPU AVX2** and **CUDA 13.0**) are attached to the [`v1.0.0` Release](https://github.com/flufy3d/MemKernel/releases/tag/v1.0.0):
+**Windows. Linux. One wheel. No compiler.** Prebuilt binaries for **Windows x64** and **Linux x86_64** (both zero-CUDA universal **CPU AVX2** and **CUDA 13.0**) are attached to the [`v1.1.0` Release](https://github.com/flufy3d/MemKernel/releases/tag/v1.1.0):
 
 ```bash
 # Python 3.12 self-contained CPU AVX2 wheels (zero CUDA / zero Visual Studio / zero LD_LIBRARY_PATH)
 # Windows x64:
-pip install https://github.com/flufy3d/MemKernel/releases/download/v1.0.0/memkernel-1.0.0-cp312-cp312-win_amd64.whl
+pip install https://github.com/flufy3d/MemKernel/releases/download/v1.1.0/memkernel-1.1.0-cp312-cp312-win_amd64.whl
 
 # Linux x86_64 (glibc 2.39+ / Ubuntu 24.04+):
-pip install https://github.com/flufy3d/MemKernel/releases/download/v1.0.0/memkernel-1.0.0-cp312-cp312-linux_x86_64.whl
+pip install https://github.com/flufy3d/MemKernel/releases/download/v1.1.0/memkernel-1.1.0-cp312-cp312-linux_x86_64.whl
 
 # Verify install immediately (pure-CPU self-test & elegance audit):
 memkernel layout --kb 32 128 512 1024
 memkernel audit
 ```
 
-For **RTX GPU acceleration (CUDA 13.0, SM 86/120)** or **C/C++/Rust embedding**, download the matching SDK archive (`memkernel-1.0.0-{win-x64,linux-x86_64}-{cpu,cuda13-sm86_120-py312}.{zip,tar.gz}`) from the release page, or build from source below for other Python versions / CUDA architectures.
+For **RTX GPU acceleration (CUDA 13.0, SM 86/120)** or **C/C++/Rust embedding**, download the matching SDK archive (`memkernel-1.1.0-{win-x64,linux-x86_64}-{cpu,cuda13-sm86_120-py312}.{zip,tar.gz}`) from the release page, or build from source below for other Python versions / CUDA architectures.
 
 ---
 
@@ -218,6 +218,10 @@ Windows and Linux share the exact same checkout with isolated build trees (`buil
 Prerequisites: Visual Studio 2022 Build Tools (C++ workload + Windows SDK), NVIDIA CUDA Toolkit (`12.8+` / `13.x` for Blackwell), CMake, Ninja, Python 3.10+.
 
 ```powershell
+# 0. Get the llama.cpp fork next to this repo (upstream llama.cpp lacks the per-context stream-priority API)
+git clone https://github.com/flufy3d/llama.cpp ..\llama.cpp
+git -C ..\llama.cpp checkout 1ca68f57cadff1e1a4295f242d2698ec347d2b4a
+
 # 1. Create Windows Python environment (recommended via uv)
 uv venv .venv-win --python 3.12
 uv pip install --python .venv-win\Scripts\python.exe numpy nanobind pytest pyyaml
@@ -246,6 +250,10 @@ cmake --build build\win -j
 ### 1B. Linux / WSL2 (GCC/Clang + CUDA + Ninja)
 
 ```bash
+# 0. Get the llama.cpp fork next to this repo (upstream llama.cpp lacks the per-context stream-priority API)
+git clone https://github.com/flufy3d/llama.cpp ../llama.cpp
+git -C ../llama.cpp checkout 1ca68f57cadff1e1a4295f242d2698ec347d2b4a
+
 # 1. Build llama.cpp shared libs
 cmake -S ../llama.cpp -B ../llama.cpp/build-memkernel -G Ninja \
   -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON \

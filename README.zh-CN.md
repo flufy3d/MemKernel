@@ -108,17 +108,17 @@ RTX 5080 笔记本，Windows 11，`Q8_0` 模型：调出 8 条记忆 35.8 毫秒
 
 ```bash
 # Windows x64
-pip install https://github.com/flufy3d/MemKernel/releases/download/v1.0.0/memkernel-1.0.0-cp312-cp312-win_amd64.whl
+pip install https://github.com/flufy3d/MemKernel/releases/download/v1.1.0/memkernel-1.1.0-cp312-cp312-win_amd64.whl
 
 # Linux x86_64（glibc 2.39+，即 Ubuntu 24.04+）
-pip install https://github.com/flufy3d/MemKernel/releases/download/v1.0.0/memkernel-1.0.0-cp312-cp312-linux_x86_64.whl
+pip install https://github.com/flufy3d/MemKernel/releases/download/v1.1.0/memkernel-1.1.0-cp312-cp312-linux_x86_64.whl
 
 # 验证安装
 memkernel layout --kb 32 128 512 1024
 memkernel audit
 ```
 
-要用 NVIDIA 显卡加速，或嵌入 C/C++/Rust 程序，到 [Release 页面](https://github.com/flufy3d/MemKernel/releases/tag/v1.0.0)下载对应的 SDK 包。从源码编译见[英文 README](README.md#1a-native-windows-msvc-2022--cuda--ninja--zero-wsl-dependency)。
+要用 NVIDIA 显卡加速，或嵌入 C/C++/Rust 程序，到 [Release 页面](https://github.com/flufy3d/MemKernel/releases/tag/v1.1.0)下载对应的 SDK 包。从源码编译需要 [`flufy3d/llama.cpp`](https://github.com/flufy3d/llama.cpp) 分支，步骤见[英文 README](README.md#1a-native-windows-msvc-2022--cuda--ninja--zero-wsl-dependency)。
 
 ### 2. 放好模型
 

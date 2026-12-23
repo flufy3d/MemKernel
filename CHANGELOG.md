@@ -1,5 +1,29 @@
 # Changelog
 
+## v1.1.0 — 2026-12-23
+
+Backward-compatible C API additions for embedders, more resilient background writes, and Chinese spoken-numeral support. Existing v1.0.0 function signatures and struct layouts are unchanged.
+
+### Added
+- **C API**:
+  - `mk_session_get_recent_turns()` / `mk_recent_turns_free()`: snapshot of live turns, including turns evicted from the window that are not yet committed to the Store.
+  - `mk_session_flush()`: commit pending writes without advancing the day or triggering sleep.
+  - `mk_session_sleep_now()`: run sleep consolidation on demand.
+  - `mk_session_pressure()` and `mk_session_verify_invariants()`: read-only inspection.
+  - `mk_session_write_error_count()` and `mk_session_last_write_error()`: background write-error observability.
+- **Build**: `-DMK_BUILD_PYTHON=OFF` builds only the C library and `test_capi`, without Python or nanobind.
+- **Chinese spoken numerals**: the hard-literal provenance guard accepts digits that the source speaks in Chinese (`八零八零` → `8080`, `两千零二十六` → `2026`). A number that is only a fragment of a longer spoken one (`2000` from `两千零二十六`) is still rejected.
+
+### Changed
+- **llama.cpp requirement (source builds)**: CUDA stream priority now uses the per-context `llama_set_stream_priority` API, which exists only in the [`flufy3d/llama.cpp`](https://github.com/flufy3d/llama.cpp) fork. Source builds against upstream llama.cpp no longer compile. This release is built from fork commit `1ca68f57c`. Prebuilt packages are unaffected.
+- Native `build_messages()` includes evicted turns until they are committed to the Store, so a prompt can carry more than `window_k` recent turns.
+- The sleep-time style update may use up to 256 output tokens (was 96).
+
+### Fixed
+- `mk_session_save()` no longer fails because of an earlier background write error.
+- `mk_session_load()` clears window and pending-write state left over from the previous store.
+- `llama_detokenize` overflow is reported as an error.
+
 ## v1.0.0 — 2026-12-20
 
 First production-stable release of **MemKernel**, a configurable fixed-byte semantic paging memory kernel with Unified Ring-0 Math, hardware-enforced trust isolation (`U > T > A`), pure-C11 ABI, and native Windows + Linux CUDA/CPU inference.

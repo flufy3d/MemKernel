@@ -12,7 +12,7 @@ extern "C" {
 #define MK_VERSION_MAJOR 1
 #define MK_VERSION_MINOR 0
 #define MK_VERSION_PATCH 0
-#define MK_VERSION_STRING "1.0.0"
+#define MK_VERSION_STRING "1.1.0"
 
 #if defined(_WIN32)
 #  if defined(MK_BUILDING_DLL)
@@ -485,7 +485,9 @@ MK_API double      mk_session_pressure(const mk_session_t * session);
 MK_API mk_status_t mk_session_verify_invariants(const mk_session_t * session);
 
 /* Snapshot of live recent turns held in MemKernel's sliding window plus any evicted
- * turns that have not yet finished committing into the persistent Store.
+ * turns that have not yet finished committing into the persistent Store. Turns awaiting a
+ * commit are never dropped; turns whose commit failed stay visible until a later commit
+ * succeeds, up to max(window_k + 2 * evict_chunk, 16) live turns in total.
  * Preserves U / A / T channel separation (`user`, `assistant`, `tool` are always
  * non-NULL NUL-terminated UTF-8 strings; empty when unused). Free with mk_recent_turns_free(). */
 typedef struct mk_recent_turn {
