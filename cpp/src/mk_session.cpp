@@ -162,16 +162,24 @@ void Session::worker_loop() {
     }
 }
 
+size_t Session::live_turns_soft_cap() const {
+    const size_t keep_min = cfg_.window_k > 0 ? static_cast<size_t>(cfg_.window_k) : 0;
+    return std::max<size_t>(
+        keep_min + static_cast<size_t>(std::max<int32_t>(1, ops_cfg_.evict_chunk)) * 2,
+        16
+    );
+}
+
 void Session::trim_live_turns_locked() {
     const size_t keep_min = cfg_.window_k > 0 ? static_cast<size_t>(cfg_.window_k) : 0;
     while (live_turns_.size() > keep_min && live_turns_.front().seq <= flushed_through_seq_) {
         live_turns_.pop_front();
     }
-    const size_t hard_cap = std::max<size_t>(
-        keep_min + static_cast<size_t>(std::max<int32_t>(1, ops_cfg_.evict_chunk)) * 2,
-        16
-    );
-    while (live_turns_.size() > hard_cap) {
+    // Turns still queued for (or undergoing) a Store commit are never dropped, however long the
+    // backlog. Only turns whose commit already failed are bounded, so an LLM outage cannot grow
+    // the window without limit.
+    const size_t cap = live_turns_soft_cap();
+    while (live_turns_.size() > cap && live_turns_.front().seq <= failed_through_seq_) {
         live_turns_.pop_front();
     }
 }
@@ -209,7 +217,14 @@ void Session::flush_pending_worker(bool force, bool clear_window) {
         if (s > max_seq) max_seq = s;
     }
 
-    updater_.process(*store_, batch, cfg_.session_id, prev_flushed_);
+    try {
+        updater_.process(*store_, batch, cfg_.session_id, prev_flushed_);
+    } catch (...) {
+        std::lock_guard<std::mutex> lk(win_mu_);
+        failed_through_seq_ = std::max(failed_through_seq_, max_seq);
+        trim_live_turns_locked();
+        throw;
+    }
     mark_flushed_through(max_seq, clear_window);
     if (batch.size() > 2) {
         prev_flushed_.assign(batch.end() - 2, batch.end());
@@ -565,8 +580,11 @@ json Session::build_messages(
     msgs.push_back({{"role", "system"}, {"content", sys_prompt}});
 
     if (include_window) {
-        std::vector<Turn> hist = recent_turns();
-        for (const auto & t : hist) {
+        // Bound the prompt even when a write backlog keeps many uncommitted turns live.
+        const std::vector<Turn> hist = recent_turns();
+        const size_t cap = live_turns_soft_cap();
+        for (size_t i = hist.size() > cap ? hist.size() - cap : 0; i < hist.size(); ++i) {
+            const Turn & t = hist[i];
             std::string u_txt = format_turn_user_content(t.user, t.tool, "", static_cast<size_t>(cfg_.full_context_max_tool_chars));
             if (!u_txt.empty()) msgs.push_back({{"role", "user"}, {"content", u_txt}});
             if (!t.assistant.empty()) msgs.push_back({{"role", "assistant"}, {"content", t.assistant}});
@@ -858,6 +876,7 @@ void Session::load(const std::string & npz_path) {
         std::lock_guard<std::mutex> lk(win_mu_);
         live_turns_.clear();
         flushed_through_seq_ = 0;
+        failed_through_seq_ = 0;
     }
     store_->load(npz_path);
     cur_day_ = store_->cur_day();

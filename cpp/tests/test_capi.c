@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #ifdef _WIN32
 #  ifndef WIN32_LEAN_AND_MEAN
@@ -126,6 +127,8 @@ typedef struct mock_http_server {
     mk_sock_t listen_fd;
     int port;
     int req_count;
+    volatile int hold; /* stall responses while non-zero (slow LLM) */
+    volatile int fail; /* drop connections while non-zero (LLM outage) */
 #ifdef _WIN32
     HANDLE thread;
 #else
@@ -194,6 +197,18 @@ static void * mock_http_loop(void * p) {
     for (;;) {
         mk_sock_t c = accept(srv->listen_fd, NULL, NULL);
         if (c == INVALID_SOCKET) break;
+        while (srv->hold) {
+#ifdef _WIN32
+            Sleep(2);
+#else
+            struct timespec ts = {0, 2000000};
+            nanosleep(&ts, NULL);
+#endif
+        }
+        if (srv->fail) {
+            MK_CLOSE_SOCK(c);
+            continue;
+        }
         mock_handle_client(c, srv->req_count);
         srv->req_count += 1;
     }
@@ -629,6 +644,44 @@ int main(void) {
         CHECK(mk_session_get_recent_turns(rsess, &rturns, &rn) == MK_OK);
         CHECK(rn == 0 && rturns == NULL);
         CHECK(mk_session_verify_invariants(rsess) == MK_OK);
+
+        mk_session_destroy(rsess);
+
+        /* A backlog behind a slow LLM must never drop uncommitted turns, even past the soft cap (16). */
+        rlcfg.max_retries = 0;
+        rocfg.evict_chunk = 1;
+        rscfg.window_k = 1;
+        rsess = NULL;
+        CHECK(mk_session_create(&cfg, &prov, &rlcfg, &rocfg, &rscfg, &rsess) == MK_OK);
+        rsrv.hold = 1;
+        for (int i = 0; i < 40; ++i) {
+            char utext[64];
+            snprintf(utext, sizeof(utext), "backlog turn %d", i);
+            CHECK(mk_session_ingest_turn(rsess, utext, "ok", NULL, 1, false) == MK_OK);
+        }
+        CHECK(mk_session_get_recent_turns(rsess, &rturns, &rn) == MK_OK);
+        CHECK(rn == 40);
+        CHECK(strcmp(rturns[0].user, "backlog turn 0") == 0);
+        CHECK(strcmp(rturns[39].user, "backlog turn 39") == 0);
+        mk_recent_turns_free(rturns, rn);
+        rsrv.hold = 0;
+        CHECK(mk_session_drain(rsess) == MK_OK);
+        CHECK(mk_session_get_recent_turns(rsess, &rturns, &rn) == MK_OK);
+        CHECK(rn == 1);
+        CHECK(strcmp(rturns[0].user, "backlog turn 39") == 0);
+        mk_recent_turns_free(rturns, rn);
+
+        /* Turns whose commit failed stay visible, but only up to the soft cap. */
+        rsrv.fail = 1;
+        for (int i = 0; i < 40; ++i) {
+            CHECK(mk_session_ingest_turn(rsess, "outage turn", "ok", NULL, 1, false) == MK_OK);
+        }
+        CHECK(mk_session_drain(rsess) != MK_OK);
+        CHECK(mk_session_write_error_count(rsess) == 40);
+        CHECK(mk_session_get_recent_turns(rsess, &rturns, &rn) == MK_OK);
+        CHECK(rn == 16);
+        mk_recent_turns_free(rturns, rn);
+        rsrv.fail = 0;
 
         mk_session_destroy(rsess);
         mock_http_stop(&rsrv);

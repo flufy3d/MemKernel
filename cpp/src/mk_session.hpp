@@ -240,6 +240,7 @@ private:
     bool should_auto_sleep_worker() const;
     void maybe_auto_sleep_worker();
     void push_turn_worker(const Turn & t, uint64_t live_seq);
+    size_t live_turns_soft_cap() const;
     void trim_live_turns_locked();
     void mark_flushed_through(uint64_t max_seq, bool clear_window);
 
@@ -260,6 +261,7 @@ private:
     std::deque<LiveTurn> live_turns_;
     uint64_t next_live_seq_ = 1;
     uint64_t flushed_through_seq_ = 0;
+    uint64_t failed_through_seq_ = 0;  // highest seq whose Store commit threw
 
     // Worker-owned deterministic write-pipeline state (accessed exclusively by worker thread!)
     int32_t cur_day_ = 1;

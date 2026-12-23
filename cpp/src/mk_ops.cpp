@@ -368,7 +368,36 @@ bool cp_equiv_match(const std::string & gen, const std::string & src) {
     return g != 0 && g == cp_equiv_class(src);
 }
 
-bool contains_cp_variant(const std::vector<std::string> & hay_cps, const std::vector<std::string> & needle_cps) {
+bool is_cn_unit(const std::string & cp) {
+    return cp == "十" || cp == "百" || cp == "千" || cp == "万" || cp == "亿";
+}
+
+bool is_cn_zero(const std::string & cp) {
+    return cp == "零" || cp == "〇";
+}
+
+bool is_cn_nonzero_digit(const std::string & cp) {
+    return cp == "一" || cp == "二" || cp == "两" || cp == "三" || cp == "四" || cp == "五" ||
+           cp == "六" || cp == "七" || cp == "八" || cp == "九";
+}
+
+// True when hay[start, start+len) is only a fragment of a longer standard reading, e.g. 两千 inside
+// 两千零二十六, 四千三百二十一 inside 五万四千三百二十一, or 十万 inside 三十万.
+bool is_partial_cn_integer(const std::vector<std::string> & hay_cps, size_t start, size_t len) {
+    if (start > 0) {
+        const std::string & prev = hay_cps[start - 1];
+        if (is_cn_unit(prev) || is_cn_zero(prev)) return true;
+        if (hay_cps[start] == "十" && prev != "一" && is_cn_nonzero_digit(prev)) return true;
+    }
+    if (start + len < hay_cps.size()) {
+        const std::string & next = hay_cps[start + len];
+        if (is_cn_unit(next)) return true;
+        if (is_cn_unit(hay_cps[start + len - 1]) && (is_cn_zero(next) || is_cn_nonzero_digit(next))) return true;
+    }
+    return false;
+}
+
+bool contains_cn_integer(const std::vector<std::string> & hay_cps, const std::vector<std::string> & needle_cps) {
     if (needle_cps.empty() || needle_cps.size() > hay_cps.size()) return false;
     for (size_t start = 0; start + needle_cps.size() <= hay_cps.size(); ++start) {
         bool ok = true;
@@ -378,7 +407,7 @@ bool contains_cp_variant(const std::vector<std::string> & hay_cps, const std::ve
                 break;
             }
         }
-        if (ok) return true;
+        if (ok && !is_partial_cn_integer(hay_cps, start, needle_cps.size())) return true;
     }
     return false;
 }
@@ -501,7 +530,7 @@ bool spoken_number_in_source(const std::string & digits, const std::vector<std::
     }
     const std::string reading = chinese_integer_reading(n);
     if (reading.empty()) return false;
-    return contains_cp_variant(hay_cps, split_utf8_cps(reading));
+    return contains_cn_integer(hay_cps, split_utf8_cps(reading));
 }
 
 }  // namespace
