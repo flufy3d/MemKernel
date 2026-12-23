@@ -286,7 +286,7 @@ pytest
 
 ### 1C. macOS on Apple silicon (Metal + Ninja)
 
-GitHub Actions builds and tests this on every change, but without models or a physical GPU. A contributor built it on an Apple M4 and ran the tests and the real models with Metal ([report](https://github.com/flufy3d/MemKernel/pull/3)). The prebuilt packages have not been tried on a physical Mac yet; [reports are welcome](https://github.com/flufy3d/MemKernel/issues).
+GitHub Actions builds and tests this for every release, but without models or a physical GPU. A contributor built it on an Apple M4 and ran the tests and the real models with Metal ([report](https://github.com/flufy3d/MemKernel/pull/3)). The prebuilt packages have not been tried on a physical Mac yet; [reports are welcome](https://github.com/flufy3d/MemKernel/issues).
 
 ```bash
 # 0. Xcode command line tools, CMake, Ninja, Python 3.10+, and the llama.cpp fork next to this repo

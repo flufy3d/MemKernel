@@ -1,12 +1,27 @@
 # Builds, tests and packages the CPU and Metal binaries. A v* tag also gets a DRAFT release.
+# Code changes build Windows and Linux. macOS runners are scarce, so the Mac build and the complete set
+# of release assets only run for a tag or by hand (Actions > build > Run workflow).
 # CUDA archives are not built here: see docs/releasing.md.
 name: build
 
 on:
   push:
     branches: [main, "ci/**"]
-    tags: ["v*"]
+    tags: ["v*"] # GitHub ignores `paths` for tags
+    paths: &code
+      - "cpp/**"
+      - "include/**"
+      - "memkernel/**"
+      - "tests/**"
+      - "configs/**"
+      - "examples/**"
+      - "benchmarks/**"
+      - "scripts/package_release.py"
+      - "pyproject.toml"
+      - ".github/workflows/build.yml"
   pull_request:
+    paths: *code
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -47,19 +62,10 @@ jobs:
             variant: cpu
             # Fixed baseline instead of the runner's own CPU; dot product is what speeds up the Q8 models
             llama_flags: -DGGML_NATIVE=OFF -DGGML_CPU_ARM_ARCH=armv8.2-a+dotprod+fp16
-          - name: macOS arm64 Metal
-            os: macos-15
-            dir: macos
-            llama_build: build-memkernel
-            variant: metal
-            # OpenMP off: Apple has no OpenMP runtime, and a Homebrew libomp must not become a dependency
-            llama_flags: -DGGML_NATIVE=OFF -DGGML_METAL=ON -DGGML_METAL_EMBED_LIBRARY=ON -DGGML_OPENMP=OFF
-    env:
-      MACOSX_DEPLOYMENT_TARGET: "14.0" # also becomes the wheel's platform tag; ignored on other systems
-    defaults:
+    defaults: &bash
       run:
         shell: bash
-    steps:
+    steps: &build_steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -162,10 +168,30 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
-  # Everything the release needs, on every run, so that a tag only adds the upload.
+  macos:
+    name: ${{ matrix.name }}
+    if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      matrix:
+        include:
+          - name: macOS arm64 Metal
+            os: macos-15
+            dir: macos
+            llama_build: build-memkernel
+            variant: metal
+            # OpenMP off: Apple has no OpenMP runtime, and a Homebrew libomp must not become a dependency
+            llama_flags: -DGGML_NATIVE=OFF -DGGML_METAL=ON -DGGML_METAL_EMBED_LIBRARY=ON -DGGML_OPENMP=OFF
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "14.0" # also becomes the wheel's platform tag
+    defaults: *bash
+    steps: *build_steps
+
+  # Everything the release needs. Skipped together with the Mac build.
   assets:
     name: Release assets
-    needs: build
+    needs: [build, macos]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:

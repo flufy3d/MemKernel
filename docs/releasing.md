@@ -10,7 +10,10 @@ The `build` workflow builds, tests and packages the CPU binaries (Windows, Linux
    - `include/memkernel.h`: `MK_VERSION_MAJOR`, `MK_VERSION_MINOR`, `MK_VERSION_PATCH` and `MK_VERSION_STRING`
 2. Add a `## v<version>` section to `CHANGELOG.md`. It becomes the first draft of the release notes.
 3. If the llama.cpp commit changes, update `LLAMA_CPP_COMMIT` in `.github/workflows/build.yml` and the commit in the READMEs and `docs/c_api.md`.
-4. Push to `main` and wait for the `build` workflow to pass.
+4. Push to `main` and wait for the `build` workflow to pass. It covers Windows and Linux only.
+5. Start a full run, which adds macOS and the release assets, and wait for it to pass: `gh workflow run build --ref main`
+
+Changes to documentation alone start no build. macOS runners can take an hour or more to become free, so the Mac build runs only for a tag or when started by hand.
 
 ## 2. Tag
 
