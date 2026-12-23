@@ -23,6 +23,7 @@ import glob
 import hashlib
 import io
 import os
+import platform
 import re
 import shutil
 import subprocess
@@ -36,7 +37,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 WIN, MAC = sys.platform == "win32", sys.platform == "darwin"
-PLATFORM = "win-x64" if WIN else "macos-arm64" if MAC else "linux-x86_64"
+PLATFORM = "win-x64" if WIN else "macos-arm64" if MAC else f"linux-{platform.machine()}"  # x86_64 or aarch64
 SELF = "@loader_path" if MAC else "$ORIGIN"
 EXT_SUFFIX = sysconfig.get_config_var("EXT_SUFFIX")
 SDK_FILES = ["CHANGELOG.md", "LICENSE", "README.md", "configs", "examples", "include"]
@@ -47,7 +48,7 @@ SYSTEM_LIBS = re.compile(
     if WIN else
     r"/usr/lib/.+|/System/Library/.+"
     if MAC else
-    r"(ld-linux-x86-64|libc|libm|libdl|librt|libpthread|libstdc\+\+|libgcc_s|libgomp)\.so\.\d+",
+    r"(ld-linux-(x86-64|aarch64)|libc|libm|libdl|librt|libpthread|libstdc\+\+|libgcc_s|libgomp)\.so\.\d+",
     re.IGNORECASE,
 )
 CUDA_LIBS = re.compile(r"(cublas|cublasLt|cudart)64_\d+\.dll|nvcuda\.dll|lib(cudart|cublas|cublasLt|cuda)\.so\.\d+", re.IGNORECASE)
@@ -177,7 +178,7 @@ def build_wheel(args) -> Path:
         for name, path in collect(roots, args.llama_bin, cuda=False).items():
             copy_binary(path, pkg / name, SELF)
 
-        plat = "win_amd64" if WIN else "linux_x86_64"
+        plat = "win_amd64" if WIN else f"linux_{platform.machine()}"
         if MAC:
             plat = "macosx_{}_{}_arm64".format(*macos_target(pkg / native.name))
         tag = f"cp{sys.version_info[0]}{sys.version_info[1]}"

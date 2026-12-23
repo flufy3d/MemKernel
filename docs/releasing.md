@@ -1,6 +1,6 @@
 # Cutting a release
 
-The `build` workflow builds, tests and packages the CPU binaries (Windows, Linux) and the Metal binaries (macOS). Pushing a `v*` tag also puts them in a **draft** release. The CUDA archives are built and tested on your own machine and added to the draft by hand.
+The `build` workflow builds, tests and packages the CPU binaries (Windows, Linux on x86_64 and aarch64) and the Metal binaries (macOS). Pushing a `v*` tag also puts them in a **draft** release. The CUDA archives are built and tested on your own machine and added to the draft by hand.
 
 ## 1. Prepare `main`
 
@@ -19,7 +19,7 @@ git tag v1.2.0
 git push origin v1.2.0
 ```
 
-When the workflow finishes, the draft holds three wheels, three SDK archives, the source archive and `SHA256SUMS.txt`. Nobody else can see it yet.
+When the workflow finishes, the draft holds four wheels, four SDK archives, the source archive and `SHA256SUMS.txt`. Nobody else can see it yet.
 
 If GitHub had no free macOS runner ("The job was not acquired by Runner"), choose **Re-run failed jobs**; nothing else needs repeating. If the build itself failed, delete the tag, fix the problem and tag again. If a draft already exists, delete it first: the workflow never overwrites a release.
 
@@ -55,7 +55,7 @@ gh release upload v1.2.0 release/*cuda13* release/SHA256SUMS.txt --clobber
 
 ## 4. Publish
 
-Edit the notes in the draft, including what was tested and what was not, check that it lists ten assets, then publish it on GitHub or with:
+Edit the notes in the draft, including what was tested and what was not, check that it lists twelve assets, then publish it on GitHub or with:
 
 ```bash
 gh release edit v1.2.0 --draft=false

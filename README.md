@@ -26,7 +26,7 @@ What it fixes:
 - **New chat, explain it all again.** Preferences and project rules carry over to every new chat.
 - **Fixed yesterday, wrong again today.** New decisions replace old ones, and tool output can never overwrite your rules.
 
-It is written in C++, needs no database and no PyTorch, and runs on Windows and Linux, on CPU or an NVIDIA GPU. It also runs on Apple silicon Macs, where [Metal still needs testing on real hardware](#1c-macos-on-apple-silicon-metal--ninja). It works with DeepSeek, OpenAI-compatible APIs, llama.cpp and vLLM. The store can be set from 32 KB to 4 MB.
+It is written in C++, needs no database and no PyTorch, and runs on Windows and Linux, on CPU or an NVIDIA GPU. It also runs on [Apple silicon Macs](#1c-macos-on-apple-silicon-metal--ninja) with Metal, and on [ARM64 Linux](#1d-linux-on-arm64-aarch64--cpu-only) on the CPU. It works with DeepSeek, OpenAI-compatible APIs, llama.cpp and vLLM. The store can be set from 32 KB to 4 MB.
 
 Everyone is racing to a bigger context window. We went the other way: 128 KB. Kilobytes, not tokens.
 
@@ -256,7 +256,7 @@ cmake --build build\win -j
 
 ### 1B. Linux / WSL2 (GCC/Clang + CUDA + Ninja)
 
-> **ARM64 note:** on aarch64 there is no CUDA and no AVX. Use the CPU-only source build in section 1D below instead of the CUDA/AVX flags here.
+> **ARM64 note:** these flags are for x86_64. On aarch64, use the CPU-only build in [section 1D](#1d-linux-on-arm64-aarch64--cpu-only); CUDA on ARM is not supported or tested yet.
 
 ```bash
 # 0. Get the llama.cpp fork next to this repo (upstream llama.cpp lacks the per-context stream-priority API)
@@ -286,7 +286,7 @@ pytest
 
 ### 1C. macOS on Apple silicon (Metal + Ninja)
 
-GitHub Actions builds and tests this on every change, but without models or a physical GPU. A [community fork](https://github.com/flufy3d/MemKernel/issues/2) runs the real models with Metal on an M4, but this repository's own build has not been tried on a physical Mac yet; [reports are welcome](https://github.com/flufy3d/MemKernel/issues).
+GitHub Actions builds and tests this on every change, but without models or a physical GPU. A contributor built it on an Apple M4 and ran the tests and the real models with Metal ([report](https://github.com/flufy3d/MemKernel/pull/3)). The prebuilt packages have not been tried on a physical Mac yet; [reports are welcome](https://github.com/flufy3d/MemKernel/issues).
 
 ```bash
 # 0. Xcode command line tools, CMake, Ninja, Python 3.10+, and the llama.cpp fork next to this repo
@@ -321,7 +321,7 @@ The first run compiles the Metal shaders and can take several seconds. CPU affin
 
 ### 1D. Linux on ARM64 (aarch64) — CPU only
 
-There is no `linux_aarch64` wheel yet and no CUDA-on-ARM support, but the CPU build works from source on aarch64 (verified on an NVIDIA DGX Spark, Ubuntu 24.04, GCC 13). Leave out the AVX/CUDA flags from 1B and build with `GGML_NATIVE=ON`:
+v1.2.0 has no `linux_aarch64` wheel, but the CPU build works from source (verified on an NVIDIA DGX Spark, Ubuntu 24.04, GCC 13). CUDA on ARM is not supported or tested yet. Leave out the AVX/CUDA flags from 1B and build with `GGML_NATIVE=ON`:
 
 ```bash
 # 0. Get the llama.cpp fork next to this repo (same pinned commit as 1B)
@@ -355,7 +355,7 @@ pip install -e ".[dev]"
 pytest
 ```
 
-Expected on a clean checkout: `test_capi` prints `ALL C11 ABI & CONCURRENCY CHECKS PASSED`, and `pytest` passes with only the GGUF-model tests skipped (when no models are present). The Qwen3-0.6B embedding/reranker models then run on CPU — slower than GPU, but functional.
+Expected on a clean checkout: `test_capi` prints `ALL C11 ABI & CONCURRENCY CHECKS PASSED`, and `pytest` passes with only the GGUF-model tests skipped (when no models are present). Embedding and reranking with the real models have not been tried on ARM64 Linux yet; [reports are welcome](https://github.com/flufy3d/MemKernel/issues/4).
 
 ### 2. GGUF Model Lookup & Configuration
 

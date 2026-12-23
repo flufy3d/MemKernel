@@ -40,6 +40,13 @@ jobs:
             llama_build: build-memkernel
             variant: cpu
             llama_flags: -DGGML_NATIVE=OFF -DGGML_AVX=ON -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON -DGGML_AVX_VNNI=OFF
+          - name: Linux aarch64 CPU
+            os: ubuntu-24.04-arm
+            dir: linux
+            llama_build: build-memkernel
+            variant: cpu
+            # Fixed baseline instead of the runner's own CPU; dot product is what speeds up the Q8 models
+            llama_flags: -DGGML_NATIVE=OFF -DGGML_CPU_ARM_ARCH=armv8.2-a+dotprod+fp16
           - name: macOS arm64 Metal
             os: macos-15
             dir: macos
@@ -177,7 +184,7 @@ jobs:
           python3 scripts/package_release.py notes > notes.md
           (cd dist && sha256sum --check SHA256SUMS.txt)
           ls -l dist
-          test "$(ls dist | wc -l)" -eq 8  # 3 wheels, 3 SDK archives, source, checksums
+          test "$(ls dist | wc -l)" -eq 10  # 4 wheels, 4 SDK archives, source, checksums
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-assets
