@@ -385,6 +385,12 @@ NB_MODULE(_native, m) {
         .def(nb::init<const mk::LlamaBackendConfig &>())
         .def_prop_ro("load_ms", &mk::LlamaReranker::load_ms)
         .def_prop_ro("chunk_size", &mk::LlamaReranker::chunk_size)
+        .def_prop_ro("is_encoder", &mk::LlamaReranker::is_encoder)
+        .def_prop_ro("model_arch", &mk::LlamaReranker::model_arch)
+        .def("prewarm", [](mk::LlamaReranker & self, const std::string & instruction) {
+            nb::gil_scoped_release rel;
+            return self.prewarm(instruction);
+        }, nb::arg("instruction") = mk::kRerankDefaultInstruction)
         .def("score", [](mk::LlamaReranker & self,
                          const std::string & query,
                          const std::vector<std::string> & docs,
@@ -427,6 +433,8 @@ NB_MODULE(_native, m) {
         .def_rw("use_tier_eviction", &mk::StoreConfig::use_tier_eviction)
         .def_rw("tau_rel", &mk::StoreConfig::tau_rel)
         .def_rw("tau_gate", &mk::StoreConfig::tau_gate)
+        .def_rw("use_dual_judge_gate", &mk::StoreConfig::use_dual_judge_gate)
+        .def_rw("ood_dense_floor", &mk::StoreConfig::ood_dense_floor)
         .def_rw("read_token_budget", &mk::StoreConfig::read_token_budget)
         .def_rw("logdet_tau", &mk::StoreConfig::logdet_tau)
         .def_rw("logdet_gamma", &mk::StoreConfig::logdet_gamma)
@@ -615,6 +623,10 @@ NB_MODULE(_native, m) {
             nb::gil_scoped_release rel;
             return s.st().find_or_create_entity(raw_name, is_event);
         }, nb::arg("raw_name"), nb::arg("is_event") = false)
+        .def("prewarm_docs", [](PyStore & s, const std::vector<std::string> & texts) {
+            nb::gil_scoped_release rel;
+            s.st().prewarm_docs(texts);
+        }, nb::arg("texts"))
         .def("write_item", [](PyStore & s,
                               const std::string & text,
                               int kind, int src, int owner, int tier,

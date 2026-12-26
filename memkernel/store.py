@@ -187,6 +187,8 @@ def _to_native_config(cfg: StoreConfig) -> _N.StoreConfig:
     c.use_tier_eviction = bool(cfg.use_tier_eviction)
     c.tau_rel = float(cfg.tau_rel)
     c.tau_gate = float(cfg.tau_gate)
+    c.use_dual_judge_gate = bool(cfg.use_dual_judge_gate)
+    c.ood_dense_floor = float(cfg.ood_dense_floor)
     c.read_token_budget = int(cfg.read_token_budget)
     c.logdet_tau = float(cfg.logdet_tau)
     c.logdet_gamma = float(cfg.logdet_gamma)
@@ -490,6 +492,14 @@ class MemKernelStore:
             index_vec=bool(index_vec),
             protect={int(x) for x in protect},
         ))
+
+    def write_items(self, texts: Sequence[str], **kwargs) -> list[int]:
+        """Bulk write_item(): embeds all texts in batched GPU passes first (~1.6x faster than one-by-one), then writes
+        each item with the same semantics and keyword arguments as write_item()."""
+        texts = [str(t) for t in texts]
+        if kwargs.get("index_vec", True):
+            self._native.prewarm_docs(texts)
+        return [self.write_item(t, **kwargs) for t in texts]
 
     def supersede_items(
         self,

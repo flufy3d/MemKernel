@@ -10,6 +10,7 @@
 #include <filesystem>
 #include <numeric>
 #include <sstream>
+#include <unordered_set>
 
 namespace mk {
 
@@ -68,7 +69,40 @@ int32_t scaled(uint32_t base, uint64_t avail, double mult) {
     return static_cast<int32_t>(std::floor(static_cast<double>(base) * mult * static_cast<double>(avail) / static_cast<double>(kRefAvail) + 1e-9));
 }
 
+inline bool is_cjk_ideograph(uint32_t cp) {
+    return (cp >= 0x3400u && cp <= 0x4DBFu)
+        || (cp >= 0x4E00u && cp <= 0x9FFFu)
+        || (cp >= 0xF900u && cp <= 0xFAFFu)
+        || (cp >= 0x20000u && cp <= 0x2A6DFu);
+}
+
+inline size_t decode_utf8_cp(const std::string & s, size_t pos, uint32_t & cp) {
+    unsigned char b0 = static_cast<unsigned char>(s[pos]);
+    if (b0 < 0x80u) { cp = b0; return 1; }
+    if ((b0 & 0xE0u) == 0xC0u && pos + 1 < s.size()) {
+        cp = ((b0 & 0x1Fu) << 6) | (static_cast<unsigned char>(s[pos + 1]) & 0x3Fu);
+        return 2;
+    }
+    if ((b0 & 0xF0u) == 0xE0u && pos + 2 < s.size()) {
+        cp = ((b0 & 0x0Fu) << 12)
+           | ((static_cast<unsigned char>(s[pos + 1]) & 0x3Fu) << 6)
+           | (static_cast<unsigned char>(s[pos + 2]) & 0x3Fu);
+        return 3;
+    }
+    if ((b0 & 0xF8u) == 0xF0u && pos + 3 < s.size()) {
+        cp = ((b0 & 0x07u) << 18)
+           | ((static_cast<unsigned char>(s[pos + 1]) & 0x3Fu) << 12)
+           | ((static_cast<unsigned char>(s[pos + 2]) & 0x3Fu) << 6)
+           | (static_cast<unsigned char>(s[pos + 3]) & 0x3Fu);
+        return 4;
+    }
+    cp = b0;
+    return 1;
+}
+
 // Lightweight zero-regex lexical tokenizer over norm_key() output for BM25 & residual checks.
+// Mixed UTF-8 spans are split into ASCII runs, CJK bi-grams, and other non-ASCII runs so
+// unsegmented CJK text (no spaces) still produces overlapping BM25 terms.
 std::vector<std::string> split_lex_words(const std::string & norm_str) {
     static const std::unordered_set<std::string> kStop = {
         "the","a","an","in","on","at","to","for","of","and","or","is","was","are","were",
@@ -79,20 +113,63 @@ std::vector<std::string> split_lex_words(const std::string & norm_str) {
         "what","which","how","why","because","while","during","before","after","since","until"
     };
     std::vector<std::string> out;
-    size_t i = 0;
-    const size_t n = norm_str.size();
-    while (i < n) {
+    for (size_t i = 0, n = norm_str.size(); i < n;) {
         while (i < n && norm_str[i] == ' ') ++i;
-        if (i >= n) break;
         size_t j = i;
-        while (j < n && norm_str[j] != ' ') ++j;
-        const size_t len = j - i;
-        // Keep >= 2 ASCII chars (excluding stopwords) or any multi-byte (e.g. CJK) token
-        const bool ascii_short = (len < 2 && static_cast<unsigned char>(norm_str[i]) < 0x80u);
-        if (!ascii_short) {
-            std::string tok = norm_str.substr(i, len);
-            if (!kStop.count(tok)) {
-                out.push_back(std::move(tok));
+        bool has_non_ascii = false;
+        while (j < n && norm_str[j] != ' ') {
+            if (static_cast<unsigned char>(norm_str[j]) >= 0x80u) has_non_ascii = true;
+            ++j;
+        }
+        if (j > i) {
+            if (!has_non_ascii) {
+                if (j - i >= 2) {
+                    std::string tok = norm_str.substr(i, j - i);
+                    if (!kStop.count(tok)) out.push_back(std::move(tok));
+                }
+            } else {
+                size_t p = i;
+                while (p < j) {
+                    uint32_t cp = 0;
+                    size_t step = decode_utf8_cp(norm_str, p, cp);
+                    if (cp < 0x80u) {
+                        size_t s0 = p;
+                        p += step;
+                        while (p < j && static_cast<unsigned char>(norm_str[p]) < 0x80u) ++p;
+                        if (p - s0 >= 2) {
+                            std::string tok = norm_str.substr(s0, p - s0);
+                            if (!kStop.count(tok)) out.push_back(std::move(tok));
+                        }
+                    } else if (is_cjk_ideograph(cp)) {
+                        std::vector<std::pair<size_t, size_t>> spans;
+                        spans.emplace_back(p, step);
+                        p += step;
+                        while (p < j) {
+                            uint32_t cp2 = 0;
+                            size_t st2 = decode_utf8_cp(norm_str, p, cp2);
+                            if (!is_cjk_ideograph(cp2)) break;
+                            spans.emplace_back(p, st2);
+                            p += st2;
+                        }
+                        if (spans.size() == 1) {
+                            out.push_back(norm_str.substr(spans[0].first, spans[0].second));
+                        } else {
+                            for (size_t k = 0; k + 1 < spans.size(); ++k) {
+                                out.push_back(norm_str.substr(spans[k].first, spans[k].second + spans[k + 1].second));
+                            }
+                        }
+                    } else {
+                        size_t s0 = p;
+                        p += step;
+                        while (p < j) {
+                            uint32_t cp2 = 0;
+                            size_t st2 = decode_utf8_cp(norm_str, p, cp2);
+                            if (cp2 < 0x80u || is_cjk_ideograph(cp2)) break;
+                            p += st2;
+                        }
+                        out.push_back(norm_str.substr(s0, p - s0));
+                    }
+                }
             }
         }
         i = j;
@@ -1626,6 +1703,23 @@ uint16_t Store::write_item_unlocked(
     return iid;
 }
 
+void Store::prewarm_docs(const std::vector<std::string> & texts) {
+    if (provider_.embedder() == nullptr || provider_.embed_cb) return;
+    constexpr size_t kBatch = 32;
+    std::vector<std::string> chunk;
+    chunk.reserve(kBatch);
+    for (const auto & t : texts) {
+        std::string clean = neutralize_xml(clean_text(t));  // same normalisation write_item() applies before embedding
+        if (clean.empty()) continue;
+        chunk.push_back(std::move(clean));
+        if (chunk.size() == kBatch) {
+            provider_.embed_docs(chunk, layout_.dim);
+            chunk.clear();
+        }
+    }
+    if (!chunk.empty()) provider_.embed_docs(chunk, layout_.dim);
+}
+
 uint16_t Store::write_item(
     const std::string & text,
     ItemKind kind, ItemSrc src, ItemOwner owner, ItemTier tier,
@@ -2323,14 +2417,160 @@ ReadResult Store::read(
         }
     }  // shared_lock released BEFORE reranking!
 
-    // Phase 2: 0-decode recognition gate (outside store lock!)
+    // Phase 2: 0-decode recognition gate + Orthogonal Dual-Judge Verification
+    // (Ring-0 OOD fast-reject + Cross-Encoder/Anchor log-odds calibration)
     std::vector<double> rr_raw(cand_snaps.size(), 0.0);
     if (do_rr && !cand_snaps.empty()) {
-        std::vector<float> scores = provider_.rerank(q_clean, rr_docs, kRerankDefaultInstruction, abort_check);
-        if (scores.size() != cand_snaps.size()) {
-            throw StoreError("reranker returned wrong number of scores");
+        const bool dual_judge_active =
+            cfg_.use_dual_judge_gate && provider_.embedder() != nullptr &&
+            provider_.reranker() != nullptr && provider_.rerank_cb == nullptr;
+
+        bool ood_fast_reject = false;
+        if (dual_judge_active && cfg_.ood_dense_floor > 0.0) {
+            double max_d = 0.0, max_sp = 0.0, max_hp = 0.0;
+            for (const auto & c : cand_snaps) {
+                max_d = std::max(max_d, c.dense);
+                max_sp = std::max(max_sp, c.sparse);
+                max_hp = std::max(max_hp, c.hop);
+            }
+            if (max_d < cfg_.ood_dense_floor && max_sp < 0.35 && max_hp <= 0.04) {
+                ood_fast_reject = true;
+            }
         }
-        for (size_t i = 0; i < scores.size(); ++i) rr_raw[i] = static_cast<double>(scores[i]);
+
+        if (!ood_fast_reject) {
+            std::vector<float> scores = provider_.rerank(q_clean, rr_docs, kRerankDefaultInstruction, abort_check);
+            if (scores.size() != cand_snaps.size()) {
+                throw StoreError("reranker returned wrong number of scores");
+            }
+            for (size_t i = 0; i < scores.size(); ++i) rr_raw[i] = static_cast<double>(scores[i]);
+
+            if (dual_judge_active) {
+                // Structural, language-agnostic query anchor extraction (no domain lookup tables):
+                // - hard: technical identifiers containing -, _, /, . (e.g. svc-auth, prod.yaml, http/3)
+                // - soft: ASCII technical words in CJK-mixed queries, or acronyms/MixedCase/mid-sentence proper nouns in EN
+                // Explicit ASCII-only predicates (never locale-dependent std::isalpha, which can match UTF-8 high bytes).
+                auto is_upper_c = [](unsigned char ch) { return ch >= 'A' && ch <= 'Z'; };
+                auto is_alpha_c = [](unsigned char ch) { return (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z'); };
+                auto is_digit_c = [](unsigned char ch) { return ch >= '0' && ch <= '9'; };
+                auto is_alnum_c = [](unsigned char ch) {
+                    return (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9');
+                };
+                auto is_sep_c = [](unsigned char ch) { return ch == '-' || ch == '_' || ch == '/' || ch == '.'; };
+                auto to_ascii_low = [](const std::string & s) {
+                    std::string out = s;
+                    for (char & ch : out) if (ch >= 'A' && ch <= 'Z') ch = char(ch - 'A' + 'a');
+                    return out;
+                };
+                bool has_cjk = false;
+                for (size_t idx = 0; idx + 2 < q_clean.size(); ++idx) {
+                    unsigned char b0 = static_cast<unsigned char>(q_clean[idx]);
+                    // 3-byte UTF-8 lead bytes of CJK scripts: Hangul Jamo (E1), kana/CJK symbols/ideographs (E3-E9),
+                    // Hangul syllables (EA-ED), fullwidth forms (EF). E2 (general punctuation) is excluded on purpose
+                    // so curly quotes/dashes in English queries do not flip the soft-anchor policy.
+                    if (b0 == 0xE1 || (b0 >= 0xE3 && b0 <= 0xED) || b0 == 0xEF) { has_cjk = true; break; }
+                }
+                static const std::unordered_set<std::string> kStopEn = {
+                    "what","which","where","when","who","whom","whose","how","why","does","do","did",
+                    "is","are","was","were","the","this","that","these","those","for","with","from",
+                    "into","onto","about","user","users","their","have","has","had","can","could",
+                    "will","would","should","must","many","much","long","often","used","use","using",
+                    "uses","main","mainly","local","production","staging","mobile","file","files",
+                    "version","limit","setting","policy","date","time","hours","days","minutes",
+                    "seconds","default","config","configuration","maximum","minimum","supported"
+                };
+
+                std::vector<std::string> q_hard, q_soft;
+                std::unordered_set<std::string> hard_seen, soft_seen;
+                for (size_t p = 0; p < q_clean.size();) {
+                    if (!is_alnum_c(static_cast<unsigned char>(q_clean[p]))) { ++p; continue; }
+                    size_t st = p;
+                    bool has_sep = false, has_alpha = false, has_digit = false;
+                    size_t cur_seg = 0, min_seg = 999;
+                    while (p < q_clean.size()) {
+                        unsigned char ch = static_cast<unsigned char>(q_clean[p]);
+                        if (is_alnum_c(ch)) {
+                            if (is_alpha_c(ch)) has_alpha = true;
+                            if (is_digit_c(ch)) has_digit = true;
+                            ++cur_seg; ++p;
+                        } else if (is_sep_c(ch) && cur_seg > 0 && p + 1 < q_clean.size() &&
+                                   is_alnum_c(static_cast<unsigned char>(q_clean[p + 1]))) {
+                            has_sep = true;
+                            min_seg = std::min(min_seg, cur_seg);
+                            cur_seg = 0; ++p;
+                        } else {
+                            break;
+                        }
+                    }
+                    if (has_sep && has_alpha && (p - st) >= 3) {
+                        min_seg = std::min(min_seg, cur_seg);
+                        if (has_digit || min_seg >= 2) {
+                            std::string low = to_ascii_low(q_clean.substr(st, p - st));
+                            if (hard_seen.insert(low).second) q_hard.push_back(std::move(low));
+                        }
+                    }
+                }
+                for (size_t p = 0; p < q_clean.size();) {
+                    if (!is_alpha_c(static_cast<unsigned char>(q_clean[p]))) { ++p; continue; }
+                    size_t st = p;
+                    while (p < q_clean.size() && is_alnum_c(static_cast<unsigned char>(q_clean[p]))) ++p;
+                    std::string raw = q_clean.substr(st, p - st);
+                    std::string low = to_ascii_low(raw);
+                    if (kStopEn.count(low)) continue;
+                    bool in_hard = false;
+                    for (const auto & h : q_hard) if (h.find(low) != std::string::npos) { in_hard = true; break; }
+                    if (in_hard) continue;
+                    // Abbreviation-like tokens (k8s, PG, JS, TS, iOS, S3) are frequently written in full in
+                    // docs (Kubernetes, PostgreSQL, JavaScript, TypeScript), so a literal substring miss is
+                    // not evidence of entity mismatch. Exclude them from soft anchors; keep 3+ letter
+                    // acronyms (AWS, SQL, API) which are more often discriminating.
+                    bool all_up = true, mixed = false, any_dig = false;
+                    for (size_t k = 0; k < raw.size(); ++k) {
+                        unsigned char ch = static_cast<unsigned char>(raw[k]);
+                        if (is_digit_c(ch)) any_dig = true;
+                        if (is_alpha_c(ch) && !is_upper_c(ch)) all_up = false;
+                        if (k > 0 && is_upper_c(ch)) mixed = true;
+                    }
+                    bool abbrev = any_dig || (all_up && raw.size() <= 2) || (mixed && raw.size() <= 3);
+                    bool keep = false;
+                    if (has_cjk) {
+                        keep = !abbrev && raw.size() >= 3;
+                    } else {
+                        bool mid_cap = (st > 0) && is_upper_c(static_cast<unsigned char>(raw[0])) && raw.size() >= 3;
+                        keep = !abbrev && (all_up || mixed || mid_cap);
+                    }
+                    if (keep && soft_seen.insert(low).second) q_soft.push_back(std::move(low));
+                }
+
+                std::vector<std::string> q_all = q_hard;
+                q_all.insert(q_all.end(), q_soft.begin(), q_soft.end());
+
+                for (size_t i = 0; i < cand_snaps.size(); ++i) {
+                    double hard_miss = 0.0, all_miss = 0.0;
+                    // Preserve 1-hop graph bridged items (intentionally linked via an intermediate entity).
+                    if (!q_all.empty() && cand_snaps[i].hop <= 0.04) {
+                        std::string dlow = to_ascii_low(cand_snaps[i].text);
+                        if (!q_hard.empty()) {
+                            size_t miss = 0;
+                            for (const auto & a : q_hard) if (dlow.find(a) == std::string::npos) ++miss;
+                            hard_miss = double(miss) / double(q_hard.size());
+                        }
+                        size_t miss_all = 0;
+                        for (const auto & a : q_all) if (dlow.find(a) == std::string::npos) ++miss_all;
+                        all_miss = double(miss_all) / double(q_all.size());
+                    }
+                    const double p_clamped = std::max(1e-6, std::min(1.0 - 1e-6, rr_raw[i]));
+                    // When a query anchor is absent from the doc, dense similarity reflects topic overlap,
+                    // not entity match, so it must not offset the anchor-miss penalty.
+                    const double z = std::log(p_clamped / (1.0 - p_clamped))
+                                   + 4.0 * (cand_snaps[i].dense - 0.65) * (1.0 - all_miss)
+                                   - 3.5 * hard_miss
+                                   - 2.5 * all_miss;
+                    const double zc = std::max(-40.0, std::min(40.0, z));
+                    rr_raw[i] = 1.0 / (1.0 + std::exp(-zc));
+                }
+            }
+        }
     } else {
         for (size_t i = 0; i < cand_snaps.size(); ++i) rr_raw[i] = cand_snaps[i].coarse;
     }

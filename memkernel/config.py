@@ -68,6 +68,8 @@ class StoreConfig:
     use_tier_eviction: bool = True
     tau_rel: float = 0.05
     tau_gate: float = 0.10
+    use_dual_judge_gate: bool = True
+    ood_dense_floor: float = 0.45
     read_token_budget: int = 512
     # Unified Ring-0 v0.5 mathematical retrieval & rate-distortion knobs
     logdet_tau: float = 0.10
