@@ -187,6 +187,8 @@ def _to_native_config(cfg: StoreConfig) -> _N.StoreConfig:
     c.use_tier_eviction = bool(cfg.use_tier_eviction)
     c.tau_rel = float(cfg.tau_rel)
     c.tau_gate = float(cfg.tau_gate)
+    c.use_dual_judge_gate = bool(cfg.use_dual_judge_gate)
+    c.ood_dense_floor = float(cfg.ood_dense_floor)
     c.read_token_budget = int(cfg.read_token_budget)
     c.logdet_tau = float(cfg.logdet_tau)
     c.logdet_gamma = float(cfg.logdet_gamma)

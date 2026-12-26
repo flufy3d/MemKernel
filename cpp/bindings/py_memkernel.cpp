@@ -427,6 +427,8 @@ NB_MODULE(_native, m) {
         .def_rw("use_tier_eviction", &mk::StoreConfig::use_tier_eviction)
         .def_rw("tau_rel", &mk::StoreConfig::tau_rel)
         .def_rw("tau_gate", &mk::StoreConfig::tau_gate)
+        .def_rw("use_dual_judge_gate", &mk::StoreConfig::use_dual_judge_gate)
+        .def_rw("ood_dense_floor", &mk::StoreConfig::ood_dense_floor)
         .def_rw("read_token_budget", &mk::StoreConfig::read_token_budget)
         .def_rw("logdet_tau", &mk::StoreConfig::logdet_tau)
         .def_rw("logdet_gamma", &mk::StoreConfig::logdet_gamma)

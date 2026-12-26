@@ -185,6 +185,8 @@ struct StoreConfig {
     bool     use_tier_eviction = true;
     double   tau_rel = 0.05;
     double   tau_gate = 0.10;
+    bool     use_dual_judge_gate = true;
+    double   ood_dense_floor = 0.45;
     int32_t  read_token_budget = 512;
     // Unified Ring-0 v0.5 mathematical retrieval & rate-distortion knobs
     double   logdet_tau = 0.10;
