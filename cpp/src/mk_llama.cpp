@@ -871,7 +871,80 @@ LlamaReranker::LlamaReranker(llama_model * borrowed_model, const LlamaBackendCon
 }
 
 void LlamaReranker::init_context(const LlamaBackendConfig & cfg) {
+    char arch_buf[64] = {0};
+    if (llama_model_meta_val_str(model_, "general.architecture", arch_buf, sizeof(arch_buf)) > 0) {
+        model_arch_ = arch_buf;
+    }
+    // Bidirectional encoder rerankers (BERT, Jina-BERT-v2/v3, XLM-RoBERTa, ModernBERT, etc.)
+    // either declare `<arch>.attention.causal = false` in GGUF metadata or use a BERT-family arch.
+    // Note: llama_model_has_encoder() only flags seq2seq models (T5/BART), not BERT-family encoders.
+    bool non_causal_meta = false;
+    if (!model_arch_.empty()) {
+        char causal_buf[16] = {0};
+        const std::string key = model_arch_ + ".attention.causal";
+        if (llama_model_meta_val_str(model_, key.c_str(), causal_buf, sizeof(causal_buf)) > 0) {
+            non_causal_meta = (std::strcmp(causal_buf, "false") == 0 || std::strcmp(causal_buf, "0") == 0);
+        }
+    }
+    const bool known_encoder_arch =
+        model_arch_ == "bert" || model_arch_ == "jina-bert-v2" || model_arch_ == "jina-bert-v3" ||
+        model_arch_ == "modern-bert" || model_arch_ == "nomic-bert" || model_arch_ == "nomic-bert-moe" ||
+        model_arch_ == "neo-bert" || model_arch_ == "eurobert" ||
+        model_arch_ == "xlm-roberta" || model_arch_ == "roberta";
+    is_encoder_ = non_causal_meta || known_encoder_arch;
+
     chunk_size_ = std::max(1, std::min(32, cfg.chunk_size > 0 ? cfg.chunk_size : 8));
+
+    llama_context_params cparams = llama_context_default_params();
+    cparams.embeddings = true;
+    cparams.pooling_type = LLAMA_POOLING_TYPE_RANK;
+    cparams.kv_unified = true;
+    cparams.n_threads = resolve_threads(cfg.n_threads);
+    cparams.n_threads_batch = resolve_threads(cfg.n_threads_batch > 0 ? cfg.n_threads_batch : cfg.n_threads);
+    cparams.offload_kqv = (cfg.n_gpu_layers > 0);
+    cparams.op_offload = (cfg.n_gpu_layers > 0);
+    cparams.no_perf = true;
+
+    if (is_encoder_) {
+        const int32_t n_train = llama_model_n_ctx_train(model_);
+        const int32_t cap_len = n_train > 0 ? std::min(n_train, 1024) : 512;
+        max_len_ = std::max(128, std::min(cap_len, cfg.max_len > 0 ? cfg.max_len : 512));
+        const int32_t min_ctx = std::max(max_len_, std::max(2048, chunk_size_ * 128));
+        const int32_t n_ctx = cfg.n_ctx > 0 ? std::max(min_ctx, cfg.n_ctx) : min_ctx;
+        const int32_t n_ubatch = std::min(n_ctx, std::max(min_ctx, cfg.n_ubatch));
+
+        cparams.attention_type = LLAMA_ATTENTION_TYPE_UNSPECIFIED;
+        cparams.n_ctx = static_cast<uint32_t>(n_ctx);
+        cparams.n_ubatch = static_cast<uint32_t>(n_ubatch);
+        cparams.n_batch = static_cast<uint32_t>(std::max(n_ubatch, cfg.n_batch > 0 ? std::min(n_ctx, cfg.n_batch) : n_ctx));
+        cparams.n_seq_max = static_cast<uint32_t>(chunk_size_);
+        cparams.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_AUTO;
+
+        ctx_ = llama_init_from_model(model_, cparams);
+        if (!ctx_) {
+            if (own_model_ && model_) {
+                llama_model_free(model_);
+                model_ = nullptr;
+            }
+            throw std::runtime_error("LlamaReranker: failed to create encoder llama_context");
+        }
+        batch_ = llama_batch_ext_init(ctx_);
+        applied_priority_level_ = g_gpu_priority_level.load(std::memory_order_relaxed);
+        apply_context_stream_priority(ctx_, applied_priority_level_);
+
+        const llama_vocab * vocab = llama_model_get_vocab(model_);
+        if (const char * tpl = llama_model_chat_template(model_, "rerank"); tpl != nullptr) {
+            encoder_rerank_tpl_ = tpl;
+        }
+        if (llama_vocab_get_add_eos(vocab) && llama_vocab_eos(vocab) != LLAMA_TOKEN_NULL) {
+            encoder_sep_mid_ += llama_vocab_get_text(vocab, llama_vocab_eos(vocab));
+        }
+        if (llama_vocab_get_add_sep(vocab) && llama_vocab_sep(vocab) != LLAMA_TOKEN_NULL) {
+            encoder_sep_mid_ += llama_vocab_get_text(vocab, llama_vocab_sep(vocab));
+        }
+        return;
+    }
+
     max_len_ = std::max(256, cfg.max_len > 0 ? cfg.max_len : 1024);
 
     // Ensure KV cache & ubatch can hold shared prefix + full chunk of candidate tails in 1 pass
@@ -880,23 +953,14 @@ void LlamaReranker::init_context(const LlamaBackendConfig & cfg) {
     int32_t n_batch = std::max(n_ctx, cfg.n_batch);
     int32_t n_ubatch = std::max(n_ctx, cfg.n_ubatch);
 
-    llama_context_params cparams = llama_context_default_params();
-    cparams.embeddings = true;
-    cparams.pooling_type = LLAMA_POOLING_TYPE_RANK;
     cparams.attention_type = LLAMA_ATTENTION_TYPE_CAUSAL;
-    cparams.kv_unified = true;
     cparams.n_ctx = static_cast<uint32_t>(n_ctx);
     cparams.n_batch = static_cast<uint32_t>(n_batch);
     cparams.n_ubatch = static_cast<uint32_t>(n_ubatch);
     cparams.n_seq_max = static_cast<uint32_t>(chunk_size_ + 1);  // seq 0 = prefix, 1..chunk_size = tails
-    cparams.n_threads = resolve_threads(cfg.n_threads);
-    cparams.n_threads_batch = resolve_threads(cfg.n_threads_batch > 0 ? cfg.n_threads_batch : cfg.n_threads);
     cparams.flash_attn_type = (cfg.n_gpu_layers > 0 && cfg.flash_attn)
         ? LLAMA_FLASH_ATTN_TYPE_ENABLED
         : LLAMA_FLASH_ATTN_TYPE_AUTO;
-    cparams.offload_kqv = (cfg.n_gpu_layers > 0);
-    cparams.op_offload = (cfg.n_gpu_layers > 0);
-    cparams.no_perf = true;
 
     ctx_ = llama_init_from_model(model_, cparams);
     if (!ctx_) {
@@ -936,6 +1000,12 @@ LlamaReranker::~LlamaReranker() {
     if (own_model_ && model_) llama_model_free(model_);
 }
 
+double LlamaReranker::prewarm(const std::string &) {
+    // Encoder rerankers are stateless (no shared KV prefix); causal rerankers prefill the
+    // shared prefix on every score() call, so there is nothing persistent to warm here.
+    return 0.0;
+}
+
 void LlamaReranker::set_threads(int32_t n_threads, int32_t n_threads_batch) {
     std::lock_guard<std::mutex> lk(mu_);
     llama_set_n_threads(ctx_, resolve_threads(n_threads), resolve_threads(n_threads_batch));
@@ -970,6 +1040,80 @@ std::vector<int32_t> LlamaReranker::tokenize_raw(const std::string & text, bool 
     if (n < 0) throw std::runtime_error("LlamaReranker: tokenize failed");
     toks.resize(static_cast<size_t>(n));
     return toks;
+}
+
+std::vector<float> LlamaReranker::score_encoder(
+    const std::string & query,
+    const std::vector<std::string> & docs,
+    const PauseCheckFn & pause_check,
+    GpuPauseGate * gate
+) {
+    const llama_vocab * vocab = llama_model_get_vocab(model_);
+    LlamaTokenizer tok(vocab);
+    const int32_t max_ub = static_cast<int32_t>(llama_n_ubatch(ctx_));
+    const int32_t max_ct = static_cast<int32_t>(llama_n_ctx(ctx_));
+
+    std::vector<std::vector<int32_t>> seqs;
+    seqs.reserve(docs.size());
+    for (const auto & d : docs) {
+        std::string prompt;
+        if (!encoder_rerank_tpl_.empty()) {
+            prompt = encoder_rerank_tpl_;
+            auto replace_all = [](std::string & s, const std::string & from, const std::string & to) {
+                size_t pos = 0;
+                while ((pos = s.find(from, pos)) != std::string::npos) {
+                    s.replace(pos, from.size(), to);
+                    pos += to.size();
+                }
+            };
+            replace_all(prompt, "{query}", query);
+            replace_all(prompt, "{document}", d);
+        } else {
+            prompt.reserve(query.size() + encoder_sep_mid_.size() + d.size());
+            prompt += query;
+            prompt += encoder_sep_mid_;
+            prompt += d;
+        }
+        auto toks = tok.encode(prompt, /*add_special=*/true, /*parse_special=*/true);
+        if (toks.empty()) throw std::runtime_error("LlamaReranker: empty encoder token sequence");
+        if (static_cast<int32_t>(toks.size()) > max_len_) toks.resize(static_cast<size_t>(max_len_));
+        seqs.push_back(std::move(toks));
+    }
+
+    std::vector<float> out(docs.size(), 0.0f);
+    llama_memory_t mem = llama_get_memory(ctx_);
+    for (size_t idx = 0; idx < seqs.size();) {
+        ScopedGpuChunk chunk_guard(gate, pause_check);
+        if (mem) llama_memory_clear(mem, true);
+        llama_batch_ext_clear(batch_);
+        int32_t cur_seqs = 0;
+        int32_t cur_toks = 0;
+        const size_t start = idx;
+        while (idx < seqs.size() && cur_seqs < chunk_size_) {
+            const int32_t len = static_cast<int32_t>(seqs[idx].size());
+            if (cur_seqs > 0 && (cur_toks + len > max_ub || cur_toks + len > max_ct)) break;
+            for (int32_t p = 0; p < len; ++p) {
+                int32_t bi = llama_batch_ext_add_token(batch_, cur_seqs, seqs[idx][static_cast<size_t>(p)]);
+                if (bi < 0) throw std::runtime_error("LlamaReranker: encoder add_token failed");
+                llama_pos pos = static_cast<llama_pos>(p);
+                llama_batch_ext_set_pos(batch_, bi, &pos);
+                llama_batch_ext_set_output_embd(batch_, bi, true);
+            }
+            cur_seqs += 1;
+            cur_toks += len;
+            idx += 1;
+        }
+        if (int32_t rc = llama_process(ctx_, LLAMA_PROCESS_TYPE_DECODE, batch_); rc != 0) {
+            throw std::runtime_error("LlamaReranker: encoder decode failed rc=" + std::to_string(rc));
+        }
+        for (int32_t s = 0; s < cur_seqs; ++s) {
+            const float * pr = llama_get_embeddings_seq(ctx_, s);
+            if (!pr) throw std::runtime_error("LlamaReranker: null encoder rank output");
+            const double logit = std::max(-60.0, std::min(60.0, static_cast<double>(pr[0])));
+            out[start + static_cast<size_t>(s)] = static_cast<float>(1.0 / (1.0 + std::exp(-logit)));
+        }
+    }
+    return out;
 }
 
 std::vector<float> LlamaReranker::score_shared_prefix(
@@ -1137,6 +1281,9 @@ std::vector<float> LlamaReranker::score(
     if (docs.empty()) return {};
     std::lock_guard<std::mutex> lk(mu_);
     sync_stream_priority_locked();
+    if (is_encoder_) {
+        return score_encoder(query, docs, pause_check, gate);
+    }
 
     // Mirror memkernel/embed.py:_shared_tails exact BPE boundary check
     auto head_ids = tokenize_raw(rerank_head_str(instruction, query), /*parse_special=*/false);

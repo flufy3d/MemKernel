@@ -595,12 +595,27 @@ class LlamaCppReranker:
             self.last_ms = 0.0
         return [float(s) for s in scores]
 
+    @property
+    def is_encoder(self) -> bool:
+        return bool(self._native.is_encoder) if self._native is not None else False
+
+    @property
+    def model_arch(self) -> str:
+        return str(self._native.model_arch) if self._native is not None else ""
+
+    def prewarm(self, instruction: Optional[str] = None) -> float:
+        self.load()
+        with self.gpu_lock:
+            return float(self._native.prewarm(instruction or self.instruction))
+
     def stats(self) -> dict:
         return {
             "backend": "llama_cpp",
             "model": str(self._resolved_path or self.model_spec),
             "n_gpu_layers": self.n_gpu_layers,
             "chunk_size": self.chunk_size,
+            "is_encoder": self.is_encoder,
+            "model_arch": self.model_arch,
             "n_calls": self.n_calls,
             "n_pairs": self.n_pairs,
             "n_hit": self.n_hit,

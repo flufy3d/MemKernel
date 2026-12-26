@@ -193,6 +193,10 @@ public:
 
     double load_ms() const { return load_ms_; }
     int32_t chunk_size() const { return chunk_size_; }
+    bool is_encoder() const noexcept { return is_encoder_; }
+    const std::string & model_arch() const noexcept { return model_arch_; }
+    // Warm-up hook: encoder rerankers are stateless (no shared KV prefix), so this is a no-op.
+    double prewarm(const std::string & instruction = kRerankDefaultInstruction);
 
     // Score P(yes) in [0, 1] for each doc given (query, instruction).
     // Uses shared-prefix KV cache (seq 0 -> llama_memory_seq_cp to seq 1..chunk_size) and
@@ -213,6 +217,12 @@ private:
     void clear_threadpool_locked();
     void sync_stream_priority_locked();
     std::vector<int32_t> tokenize_raw(const std::string & text, bool parse_special) const;
+    std::vector<float> score_encoder(
+        const std::string & query,
+        const std::vector<std::string> & docs,
+        const PauseCheckFn & pause_check,
+        GpuPauseGate * gate
+    );
     std::vector<float> score_shared_prefix(
         const std::vector<int32_t> & prefix_tokens,
         const std::vector<std::vector<int32_t>> & tails,
@@ -230,6 +240,10 @@ private:
     LlamaBackendConfig cfg_;
     llama_model * model_ = nullptr;
     bool own_model_ = false;
+    bool is_encoder_ = false;
+    std::string model_arch_;
+    std::string encoder_sep_mid_;
+    std::string encoder_rerank_tpl_;
     llama_context * ctx_ = nullptr;
     llama_batch_ext * batch_ = nullptr;
     ggml_threadpool * threadpool_ = nullptr;
