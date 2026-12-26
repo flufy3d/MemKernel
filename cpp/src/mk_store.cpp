@@ -1703,6 +1703,23 @@ uint16_t Store::write_item_unlocked(
     return iid;
 }
 
+void Store::prewarm_docs(const std::vector<std::string> & texts) {
+    if (provider_.embedder() == nullptr || provider_.embed_cb) return;
+    constexpr size_t kBatch = 32;
+    std::vector<std::string> chunk;
+    chunk.reserve(kBatch);
+    for (const auto & t : texts) {
+        std::string clean = neutralize_xml(clean_text(t));  // same normalisation write_item() applies before embedding
+        if (clean.empty()) continue;
+        chunk.push_back(std::move(clean));
+        if (chunk.size() == kBatch) {
+            provider_.embed_docs(chunk, layout_.dim);
+            chunk.clear();
+        }
+    }
+    if (!chunk.empty()) provider_.embed_docs(chunk, layout_.dim);
+}
+
 uint16_t Store::write_item(
     const std::string & text,
     ItemKind kind, ItemSrc src, ItemOwner owner, ItemTier tier,

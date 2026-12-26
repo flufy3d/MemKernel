@@ -617,6 +617,10 @@ NB_MODULE(_native, m) {
             nb::gil_scoped_release rel;
             return s.st().find_or_create_entity(raw_name, is_event);
         }, nb::arg("raw_name"), nb::arg("is_event") = false)
+        .def("prewarm_docs", [](PyStore & s, const std::vector<std::string> & texts) {
+            nb::gil_scoped_release rel;
+            s.st().prewarm_docs(texts);
+        }, nb::arg("texts"))
         .def("write_item", [](PyStore & s,
                               const std::string & text,
                               int kind, int src, int owner, int tier,

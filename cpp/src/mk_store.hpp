@@ -451,6 +451,9 @@ public:
         bool index_vec = true,
         const std::unordered_set<uint16_t> & protect = {}
     );
+    // Pre-embed a batch of texts in GPU-sized chunks so a subsequent write_item() loop
+    // hits the embedder cache instead of paying one GPU pass per item.
+    void prewarm_docs(const std::vector<std::string> & texts);
     uint16_t supersede_items(
         const std::vector<uint16_t> & target_ids,
         const std::string & new_text,
