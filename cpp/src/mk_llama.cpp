@@ -948,7 +948,11 @@ void LlamaReranker::init_context(const LlamaBackendConfig & cfg) {
         }
         if (llama_vocab_get_add_sep(vocab) && sep != LLAMA_TOKEN_NULL) {
             encoder_mid_ids_.push_back(sep);
-            encoder_end_ids_.push_back(sep);
+            // XLM-RoBERTa / Jina-v2 set both add_eos and add_sep (</s></s> between query & doc,
+            // single </s> at the end); only append sep at the end when add_eos did not add one.
+            if (encoder_end_ids_.empty()) {
+                encoder_end_ids_.push_back(sep);
+            }
         }
         return;
     }
