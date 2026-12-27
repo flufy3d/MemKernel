@@ -449,6 +449,21 @@ public:
         bool index_vec = true,
         const std::unordered_set<uint16_t> & protect = {}
     );
+    // Bulk write_item(): pre-embeds texts in GPU-sized batches outside the write lock
+    // and passes each vector directly as precomputed_vec to write_item_unlocked() so
+    // embeddings are never computed twice (works with both native embedders and embed_cb).
+    std::vector<uint16_t> write_items(
+        const std::vector<std::string> & texts,
+        ItemKind kind = ItemKind::FACT,
+        ItemSrc src = ItemSrc::U,
+        ItemOwner owner = ItemOwner::USER,
+        ItemTier tier = ItemTier::DURABLE,
+        const std::vector<std::string> & entities = {},
+        uint16_t parent_event = kNone16,
+        uint8_t flags = 0,
+        bool index_vec = true,
+        const std::unordered_set<uint16_t> & protect = {}
+    );
     uint16_t supersede_items(
         const std::vector<uint16_t> & target_ids,
         const std::string & new_text,
