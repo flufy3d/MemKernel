@@ -101,8 +101,9 @@ inline size_t decode_utf8_cp(const std::string & s, size_t pos, uint32_t & cp) {
 }
 
 // Lightweight zero-regex lexical tokenizer over norm_key() output for BM25 & residual checks.
-// Mixed UTF-8 spans are split into ASCII runs, CJK bi-grams, and other non-ASCII runs so
-// unsegmented CJK text (no spaces) still produces overlapping BM25 terms.
+// Mixed UTF-8 spans are split into ASCII runs, Han ideograph bi-grams (single Han char kept
+// as unigram), and other non-ASCII runs (e.g. kana/Hangul kept as whole spans) so unsegmented
+// Chinese text still produces overlapping BM25 terms.
 std::vector<std::string> split_lex_words(const std::string & norm_str) {
     static const std::unordered_set<std::string> kStop = {
         "the","a","an","in","on","at","to","for","of","and","or","is","was","are","were",
