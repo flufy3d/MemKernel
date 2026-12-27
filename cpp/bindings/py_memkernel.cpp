@@ -385,6 +385,8 @@ NB_MODULE(_native, m) {
         .def(nb::init<const mk::LlamaBackendConfig &>())
         .def_prop_ro("load_ms", &mk::LlamaReranker::load_ms)
         .def_prop_ro("chunk_size", &mk::LlamaReranker::chunk_size)
+        .def_prop_ro("is_encoder", &mk::LlamaReranker::is_encoder)
+        .def_prop_ro("model_arch", &mk::LlamaReranker::model_arch)
         .def("score", [](mk::LlamaReranker & self,
                          const std::string & query,
                          const std::vector<std::string> & docs,
