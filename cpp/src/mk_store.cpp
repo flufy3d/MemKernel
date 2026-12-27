@@ -1735,6 +1735,74 @@ uint16_t Store::write_item(
     return write_item_unlocked(text, kind, src, owner, tier, entities, parent_event, flags, index_vec, protect, pre_ptr);
 }
 
+std::vector<uint16_t> Store::write_items(
+    const std::vector<std::string> & texts,
+    ItemKind kind, ItemSrc src, ItemOwner owner, ItemTier tier,
+    const std::vector<std::string> & entities,
+    uint16_t parent_event, uint8_t flags, bool index_vec,
+    const std::unordered_set<uint16_t> & protect
+) {
+    if (texts.empty()) return {};
+
+    // Pre-compute dense embeddings in batches outside WriteGuard so embeddings are computed
+    // once and passed directly to write_item_unlocked() (no implicit embedder cache needed).
+    std::vector<std::vector<float>> pre_vecs(texts.size());
+    std::vector<uint8_t> has_pre(texts.size(), 0);
+    if (index_vec && !is_tx_owner_unlocked()) {
+        bool skip_buf = false;
+        if (tier == ItemTier::BUFFER) {
+            ReadGuard rlk(*this);
+            skip_buf = (pressure_unlocked() >= cfg_.low_water_online);
+        }
+        if (!skip_buf) {
+            constexpr size_t kBatch = 32;
+            const size_t dim = static_cast<size_t>(layout_.dim);
+            std::vector<std::string> chunk_texts;
+            std::vector<size_t> chunk_indices;
+            chunk_texts.reserve(kBatch);
+            chunk_indices.reserve(kBatch);
+
+            auto flush_chunk = [&]() {
+                if (chunk_texts.empty()) return;
+                std::vector<float> flat = provider_.embed_docs(chunk_texts, layout_.dim);
+                const size_t expected = chunk_texts.size() * dim;
+                if (dim > 0 && flat.size() >= expected) {
+                    for (size_t j = 0; j < chunk_indices.size(); ++j) {
+                        const size_t idx = chunk_indices[j];
+                        pre_vecs[idx].assign(
+                            flat.begin() + static_cast<std::ptrdiff_t>(j * dim),
+                            flat.begin() + static_cast<std::ptrdiff_t>((j + 1) * dim)
+                        );
+                        has_pre[idx] = 1;
+                    }
+                }
+                chunk_texts.clear();
+                chunk_indices.clear();
+            };
+
+            for (size_t i = 0; i < texts.size(); ++i) {
+                std::string clean = neutralize_xml(clean_text(texts[i]));
+                if (clean.empty()) continue;
+                chunk_texts.push_back(std::move(clean));
+                chunk_indices.push_back(i);
+                if (chunk_texts.size() == kBatch) flush_chunk();
+            }
+            flush_chunk();
+        }
+    }
+
+    std::vector<uint16_t> out;
+    out.reserve(texts.size());
+    WriteGuard lk(*this);
+    for (size_t i = 0; i < texts.size(); ++i) {
+        const std::vector<float> * pre_ptr = has_pre[i] ? &pre_vecs[i] : nullptr;
+        out.push_back(write_item_unlocked(
+            texts[i], kind, src, owner, tier, entities, parent_event, flags, index_vec, protect, pre_ptr
+        ));
+    }
+    return out;
+}
+
 uint16_t Store::supersede_items(
     const std::vector<uint16_t> & target_ids,
     const std::string & new_text,

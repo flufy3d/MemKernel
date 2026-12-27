@@ -491,6 +491,35 @@ class MemKernelStore:
             protect={int(x) for x in protect},
         ))
 
+    def write_items(
+        self,
+        texts: Sequence[str],
+        *,
+        kind: ItemKind = ItemKind.FACT,
+        src: ItemSrc | str = ItemSrc.U,
+        owner: ItemOwner | str = ItemOwner.USER,
+        tier: ItemTier | str = ItemTier.DURABLE,
+        entities: Sequence[str] = (),
+        parent_event: int = NONE16,
+        flags: int = 0,
+        index_vec: bool = True,
+        protect: set[int] = frozenset(),
+    ) -> list[int]:
+        """Bulk write_item(): embeds texts in batched passes outside the write lock and passes
+        each precomputed vector straight into write_item_unlocked() so embeddings are computed once."""
+        return [int(x) for x in self._native.write_items(
+            [str(t) for t in texts],
+            kind=int(ItemKind(kind)),
+            src=int(as_src(src)),
+            owner=int(as_owner(owner)),
+            tier=int(as_tier(tier)),
+            entities=[str(e) for e in entities],
+            parent_event=int(parent_event),
+            flags=int(flags),
+            index_vec=bool(index_vec),
+            protect={int(x) for x in protect},
+        )]
+
     def supersede_items(
         self,
         target_ids: Sequence[int],

@@ -630,6 +630,21 @@ NB_MODULE(_native, m) {
         }, nb::arg("text"), nb::arg("kind") = 2, nb::arg("src") = 0, nb::arg("owner") = 0, nb::arg("tier") = 1,
            nb::arg("entities") = std::vector<std::string>{}, nb::arg("parent_event") = mk::kNone16,
            nb::arg("flags") = 0, nb::arg("index_vec") = true, nb::arg("protect") = std::unordered_set<uint16_t>{})
+        .def("write_items", [](PyStore & s,
+                               const std::vector<std::string> & texts,
+                               int kind, int src, int owner, int tier,
+                               const std::vector<std::string> & entities,
+                               uint16_t parent_event, uint8_t flags, bool index_vec,
+                               const std::unordered_set<uint16_t> & protect) {
+            nb::gil_scoped_release rel;
+            return s.st().write_items(
+                texts, static_cast<mk::ItemKind>(kind), static_cast<mk::ItemSrc>(src),
+                static_cast<mk::ItemOwner>(owner), static_cast<mk::ItemTier>(tier),
+                entities, parent_event, flags, index_vec, protect
+            );
+        }, nb::arg("texts"), nb::arg("kind") = 2, nb::arg("src") = 0, nb::arg("owner") = 0, nb::arg("tier") = 1,
+           nb::arg("entities") = std::vector<std::string>{}, nb::arg("parent_event") = mk::kNone16,
+           nb::arg("flags") = 0, nb::arg("index_vec") = true, nb::arg("protect") = std::unordered_set<uint16_t>{})
         .def("supersede_items", [](PyStore & s,
                                    const std::vector<uint16_t> & target_ids,
                                    const std::string & new_text,
